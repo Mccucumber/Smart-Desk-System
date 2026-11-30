@@ -4,28 +4,30 @@
 #include <MFRC522.h>
 #include <ESP32Servo.h>
 #include <ArduinoJson.h>
-#include "esp_wpa2.h"
-#include "secrets.h"   // secrets.example.h dosyasını secrets.h olarak kopyalayın
 
 // =========================================================================
-// 1. ÇALIŞMA MODU AYARI (EN ÖNEMLİ AYAR)
+// 1. ÇALIŞMA VE TEST MODU AYARLARI
 // =========================================================================
-// true  -> Sunucu (C# Backend) OLMADAN tek başına modül ve Wi-Fi testi yapar.
-// false -> C# Backend'e HTTP POST atar ve randevu/Wi-Fi onayını sunucudan alır.
+// false -> Fiziksel sensörler henüz takılı değilken Seri Port'tan ('1', '2', '0') test yapar.
+// true  -> Gerçek sensörlerden (RC522, HC-SR04, PIR, LM35) veri okur.
+#define SENSORS_CONNECTED false
+
+// true  -> C# Backend OLMADAN tek başına donanım ve kişisel Wi-Fi testi yapar.
+// false -> C# Backend'e HTTP POST atar ve onay/kilit komutlarını sunucudan alır.
 #define STANDALONE_TEST_MODE false
 
 // =========================================================================
-// 2. MASA VE AĞ KONFİGÜRASYONU
+// 2. MASA VE AĞ KONFİGÜRASYONU (2. ESP32 İÇİN MASA BİLGİLERİNİ DEĞİŞTİRİN!)
 // =========================================================================
-const char* DESK_ID    = "MASA-01"; // 2. ESP32 için "MASA-02" yapın
-const char* DESK_NAME  = "Çalışma Masası 1";
-const char* SERVER_URL = SERVER_URL_VALUE;
+const char* DESK_ID    = "MASA-01";            // 2. kartta -> "MASA-02"
+const char* DESK_NAME  = "Çalışma Masası 1";   // 2. kartta -> "Çalışma Masası 2"
 
-// Sunucu modunda (STANDALONE_TEST_MODE = false) kullanılacak ağ seçimi:
-#define USE_EDUROAM false
-const char* HOTSPOT_SSID = HOTSPOT_SSID_VALUE;
-const char* HOTSPOT_PASS = HOTSPOT_PASS_VALUE;
-const char* EDUROAM_SSID = "eduroam";
+// Bilgisayarın hotspot ağındaki güncel IPv4 adresini yazın
+const char* SERVER_URL = "http://10.67.206.74:5000/api/desks/telemetry";
+
+// Telefon Hotspot Bilgileri
+const char* HOTSPOT_SSID = "mi BOMBO";
+const char* HOTSPOT_PASS = "berkbayraktar";
 
 // =========================================================================
 // 3. PİN TANIMLAMALARI VE EŞİK DEĞERLERİ
@@ -35,12 +37,12 @@ const char* EDUROAM_SSID = "eduroam";
 #define TRIG_PIN      13
 #define ECHO_PIN      14
 #define PIR_PIN       25
-#define LM35_PIN      34   // LM35 VCC -> VIN (5V)! 3.3V'ta yanlış ölçer (min 4V ister)
+#define LM35_PIN      34   // LM35 VCC -> VIN (5V)
 #define SERVO_PIN     16
-#define BTN_BREAK_PIN 32
+#define DESK_LAMP_PIN 27
 
-#define SERVO_UNLOCK_ANGLE 0    // Kilit açık (servo kolu yarık içinde gizli)
-#define SERVO_LOCK_ANGLE   90   // Kilit kapalı (servo kolu kartın önünü keser)
+#define SERVO_UNLOCK_ANGLE 0    // Kilit açık
+#define SERVO_LOCK_ANGLE   90   // Kilit kapalı (mola)
 #define LEG_DISTANCE_CM    45   // Masa altı bacak algılama sınırı (cm)
 
 // =========================================================================
@@ -50,42 +52,44 @@ MFRC522 rfid(SS_PIN, RST_PIN);
 Servo lockServo;
 
 String currentCardUid = "";
-int cardMissCounter   = 0;      // Kartın anlık okunamama sayacı (titreme önleyici)
-const int CARD_MISS_LIMIT = 3;  // 3 kez üst üste okunmazsa kart çekilmiş sayılır
+int cardMissCounter   = 0;
+const int CARD_MISS_LIMIT = 3;
 
 bool accessGranted  = false;
 bool isBreakLocked  = false;
+bool isLampOn       = false;
 int currentServoPos = -1;
 
-// Kişisel Wi-Fi (SoftAP) Durumu
-bool softApActive      = false;
-String activeApSsid    = "";
-String activeApPass    = "";
+bool softApActive   = false;
+String activeApSsid = "";
+String activeApPass = "";
 
-// Zamanlayıcılar
 unsigned long lastRfidCheckTime = 0;
 unsigned long lastTelemetryTime = 0;
-unsigned long lastButtonTime    = 0;
 
-const unsigned long RFID_INTERVAL      = 200;  // 200 ms'de bir RFID kontrolü
-const unsigned long TELEMETRY_INTERVAL = 2500; // 2.5 sn'de bir raporlama / sunucu isteği
+const unsigned long RFID_INTERVAL      = 200;
+const unsigned long TELEMETRY_INTERVAL = 2500;
 
-// =========================================================================
-// SERVO KONTROL FONKSİYONU (Sadece açı değişince hareket eder)
-// =========================================================================
+void updateDeskLamp(bool occupied, bool onBreak) {
+  bool targetState = occupied && !onBreak;
+  if (isLampOn != targetState) {
+    isLampOn = targetState;
+    digitalWrite(DESK_LAMP_PIN, isLampOn ? HIGH : LOW);
+    Serial.printf("[LAMBA] Calisma Isigi: %s\n", isLampOn ? "ACIK" : "KAPALI");
+  }
+}
+
 void setServoLock(bool lock) {
   isBreakLocked = lock;
   int targetAngle = lock ? SERVO_LOCK_ANGLE : SERVO_UNLOCK_ANGLE;
   if (currentServoPos != targetAngle) {
     lockServo.write(targetAngle);
     currentServoPos = targetAngle;
-    Serial.printf("[SERVO] Kilit Durumu: %s (%d derece)\n", lock ? "KILITLI" : "ACIK", targetAngle);
+    Serial.printf("[SERVO] Kilit Durumu: %s (%d derece)\n", lock ? "KILITLI (MOLA)" : "ACIK", targetAngle);
   }
+  updateDeskLamp(currentCardUid != "", isBreakLocked);
 }
 
-// =========================================================================
-// KİŞİSEL WI-FI PAYLAŞIMI (SOFT-AP) YÖNETİMİ
-// =========================================================================
 void updatePersonalWifi(bool enable, String ssid, String password) {
   if (enable) {
     if (!softApActive || activeApSsid != ssid || activeApPass != password) {
@@ -107,26 +111,14 @@ void updatePersonalWifi(bool enable, String ssid, String password) {
   }
 }
 
-// =========================================================================
-// HARİCİ AĞA BAĞLANMA (Yalnızca STANDALONE_TEST_MODE = false iken çalışır)
-// =========================================================================
 void connectToUpstreamWifi() {
   if (STANDALONE_TEST_MODE) return;
 
   WiFi.mode(WIFI_AP_STA);
-  if (USE_EDUROAM) {
-    Serial.println("[WIFI-STA] Eduroam agina baglaniliyor...");
-    esp_wifi_sta_wpa2_ent_set_identity((uint8_t *)EAP_IDENTITY, strlen(EAP_IDENTITY));
-    esp_wifi_sta_wpa2_ent_set_username((uint8_t *)EAP_USERNAME, strlen(EAP_USERNAME));
-    esp_wifi_sta_wpa2_ent_set_password((uint8_t *)EAP_PASSWORD, strlen(EAP_PASSWORD));
-    static esp_eap_ttls_phase2_types phase2 = ESP_EAP_TTLS_PHASE2_PAP;
-    esp_wifi_sta_wpa2_ent_set_ttls_phase2_method(phase2);
-    esp_wifi_sta_wpa2_ent_enable();
-    WiFi.begin(EDUROAM_SSID);
-  } else {
-    Serial.printf("[WIFI-STA] Hotspot (%s) agina baglaniliyor...\n", HOTSPOT_SSID);
-    WiFi.begin(HOTSPOT_SSID, HOTSPOT_PASS);
-  }
+  WiFi.setHostname(DESK_ID);
+
+  Serial.printf("[WIFI-STA] Hotspot (%s) agina baglaniliyor...\n", HOTSPOT_SSID);
+  WiFi.begin(HOTSPOT_SSID, HOTSPOT_PASS);
 
   int retry = 0;
   while (WiFi.status() != WL_CONNECTED && retry < 30) {
@@ -136,42 +128,38 @@ void connectToUpstreamWifi() {
   }
 
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("\n[WIFI-STA] Baglandi! IP: ");
-    Serial.println(WiFi.localIP());
+    Serial.printf("\n[WIFI-STA] Baglandi! (%s) Yerel IP: %s\n",
+                  DESK_ID, WiFi.localIP().toString().c_str());
   } else {
     Serial.println("\n[WIFI-STA] Baglanti kurulamadi, sonraki dongude tekrar denenecek.");
   }
 }
 
-// =========================================================================
-// SENSÖR OKUMA FONKSİYONLARI
-// =========================================================================
 float readTemperatureC() {
-  // ESP32 ADC gürültüsünü önlemek için 16 örneklik fabrika kalibreli mV okuması
+  if (!SENSORS_CONNECTED) return 24.0;
   uint32_t totalMv = 0;
   for (int i = 0; i < 16; i++) {
     totalMv += analogReadMilliVolts(LM35_PIN);
     delayMicroseconds(200);
   }
   float avgMv = totalMv / 16.0;
-  float tempC = avgMv / 10.0; // LM35: 10 mV = 1 °C
-  return round(tempC * 10.0) / 10.0;
+  return round((avgMv / 10.0) * 10.0) / 10.0;
 }
 
 long readDistanceCm() {
+  if (!SENSORS_CONNECTED) return 999;
   digitalWrite(TRIG_PIN, LOW);
   delayMicroseconds(2);
   digitalWrite(TRIG_PIN, HIGH);
   delayMicroseconds(10);
   digitalWrite(TRIG_PIN, LOW);
 
-  long duration = pulseIn(ECHO_PIN, HIGH, 25000); // 25ms timeout (~4.2m)
-  if (duration == 0) return 999; // Engel yok
+  long duration = pulseIn(ECHO_PIN, HIGH, 25000);
+  if (duration == 0) return 999;
   long cm = (duration * 0.0343) / 2;
   return (cm <= 0) ? 999 : cm;
 }
 
-// Yuvada sabit duran kartı kesintisiz algılayan fonksiyon
 String pollRfidReader() {
   byte bufferATQA[2];
   byte bufferSize = sizeof(bufferATQA);
@@ -194,18 +182,16 @@ String pollRfidReader() {
 }
 
 void updateCardState() {
-  // Kilit fiziksel olarak kapalıyken kart içeride hapistir, durumu koru
+  if (!SENSORS_CONNECTED) return; // Sensörsüz modda kart Seri Port'tan ('1','2','0') yönetilir
   if (isBreakLocked && currentCardUid != "") return;
 
   String detectedUid = pollRfidReader();
-
   if (detectedUid != "") {
     cardMissCounter = 0;
     if (currentCardUid != detectedUid) {
       currentCardUid = detectedUid;
       Serial.printf("\n[RFID] Kart Yerlestirildi -> UID: %s\n", currentCardUid.c_str());
 
-      // Standalone test modunda kart takıldığı an erişim ve kişisel Wi-Fi otomatik açılır
       if (STANDALONE_TEST_MODE) {
         accessGranted = true;
         String testSsid = String(DESK_ID) + "-" + currentCardUid;
@@ -227,17 +213,15 @@ void updateCardState() {
   }
 }
 
-// =========================================================================
-// TELEMETRİ RAPORLAMA VE SUNUCU İLETİŞİMİ
-// =========================================================================
 void processTelemetryAndSync() {
   long distanceCm   = readDistanceCm();
-  bool motion       = (digitalRead(PIR_PIN) == HIGH);
+  bool motion       = SENSORS_CONNECTED ? (digitalRead(PIR_PIN) == HIGH) : false;
   float temperature = readTemperatureC();
 
-  // Doluluk Kararı: Geçerli kart takılıysa VEYA (bacak mesafesi < 45cm ve üstte hareket varsa)
   bool legDetected = (distanceCm < LEG_DISTANCE_CM);
   bool isOccupied  = (currentCardUid != "") || (legDetected && motion);
+
+  updateDeskLamp(isOccupied, isBreakLocked);
 
   StaticJsonDocument<512> doc;
   doc["deskId"]      = DESK_ID;
@@ -250,13 +234,12 @@ void processTelemetryAndSync() {
     doc["cardUid"] = currentCardUid;
   }
   doc["temperature"] = temperature;
-  doc["distanceCm"]  = distanceCm;
+  doc["distanceCm"]  = (int)distanceCm;
   doc["motion"]      = motion;
 
   String payload;
   serializeJson(doc, payload);
 
-  // Durum özetini Seri Port'a yazdır
   Serial.printf("[DURUM] %s | Kart: %s | Mola: %s | AltMesafe: %ld cm | PIR: %s | Sicaklik: %.1f C | WiFi-AP: %s\n",
                 isOccupied ? "DOLU" : "BOS ",
                 currentCardUid == "" ? "YOK" : currentCardUid.c_str(),
@@ -266,7 +249,6 @@ void processTelemetryAndSync() {
                 temperature,
                 softApActive ? activeApSsid.c_str() : "KAPALI");
 
-  // Eğer sunucu modundaysak C# Backend'e HTTP POST at ve yanıtı işle
   if (!STANDALONE_TEST_MODE) {
     if (WiFi.status() != WL_CONNECTED) {
       connectToUpstreamWifi();
@@ -275,7 +257,7 @@ void processTelemetryAndSync() {
 
     HTTPClient http;
     http.begin(SERVER_URL);
-    http.setTimeout(2000); // Sunucu yanıt vermezse döngüyü uzun süre kilitleme
+    http.setTimeout(2000);
     http.addHeader("Content-Type", "application/json");
     int httpCode = http.POST(payload);
 
@@ -287,21 +269,18 @@ void processTelemetryAndSync() {
       if (!err) {
         accessGranted = resDoc["accessGranted"] | false;
 
-        // Sunucu kilit komutu gönderdiyse uygula.
-        // DİKKAT: Backend komut yokken "lockCommand": null gönderir. null'u false sanıp
-        // kilidi açmamak için isNull() kontrolü şart (yoksa mola kilidi 2.5 sn'de bir açılır).
         if (!resDoc["lockCommand"].isNull()) {
           bool cmdLock = resDoc["lockCommand"];
           if (cmdLock && !(accessGranted && currentCardUid != "")) {
-            setServoLock(false); // Yetkisiz/boş yuvada asla kilitleme
+            setServoLock(false);
           } else {
             setServoLock(cmdLock);
+            updateDeskLamp(isOccupied, isBreakLocked);
           }
         }
 
-        // Sunucudan gelen kişisel Wi-Fi ayarını uygula
         if (resDoc.containsKey("wifiConfig")) {
-          bool apEnabled = resDoc["wifiConfig"]["enabled"] | false;
+          bool apEnabled     = resDoc["wifiConfig"]["enabled"] | false;
           String defaultSsid = String(DESK_ID) + "-OZEL";
           String apSsid      = resDoc["wifiConfig"]["ssid"] | defaultSsid;
           String apPass      = resDoc["wifiConfig"]["password"] | "12345678";
@@ -320,82 +299,99 @@ void processTelemetryAndSync() {
   }
 }
 
-// =========================================================================
-// KURULUM (SETUP)
-// =========================================================================
 void setup() {
   Serial.begin(115200);
   delay(800);
 
-  Serial.println("\n==========================================");
+  Serial.println("\n==================================================");
   Serial.printf(" AKILLI CALISMA MASASI BASLATILIYOR (%s)\n", DESK_ID);
-  Serial.printf(" Mod: %s\n", STANDALONE_TEST_MODE ? "SUNUCUSUZ TEK BASINA TEST" : "C# BACKEND BAGLANTILI");
-  Serial.println(" Seri Port Komutlari: [b] Mola Kilidi Ac/Kapat | [s] JSON Yazdir");
-  Serial.println("==========================================\n");
+  Serial.printf(" Mod: %s | Sensorler: %s\n",
+                STANDALONE_TEST_MODE ? "SUNUCUSUZ TEST" : "C# BACKEND BAGLANTILI",
+                SENSORS_CONNECTED ? "AKTIF" : "SIMULASYON");
+  Serial.println(" Komutlar: [b] Mola Kilidi | [s] Anlik Telemetri");
+  if (!SENSORS_CONNECTED) {
+    Serial.println(" Simulasyon: [1] Burak Karti | [2] Zeynep Karti | [0] Kart Cikar");
+  }
+  Serial.println("==================================================\n");
 
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
   pinMode(PIR_PIN, INPUT);
-  pinMode(BTN_BREAK_PIN, INPUT_PULLUP);
+  pinMode(DESK_LAMP_PIN, OUTPUT);
+  digitalWrite(DESK_LAMP_PIN, LOW);
 
-  SPI.begin();
-  rfid.PCD_Init();
-  delay(50);
+  if (SENSORS_CONNECTED) {
+    SPI.begin();
+    rfid.PCD_Init();
+    delay(50);
 
-  // RC522 donanım bağlantı kontrolü
-  byte version = rfid.PCD_ReadRegister(rfid.VersionReg);
-  if (version == 0x00 || version == 0xFF) {
-    Serial.println("[UYARI] RC522 RFID modulu algilanamadi! SPI ve 3.3V kablolarini kontrol edin.");
-  } else {
-    Serial.printf("[OK] RC522 RFID Modulu Hazir (Firmware: 0x%02X)\n", version);
+    byte version = rfid.PCD_ReadRegister(rfid.VersionReg);
+    if (version == 0x00 || version == 0xFF) {
+      Serial.println("[UYARI] RC522 RFID modulu algilanamadi! SPI ve 3.3V kablolarini kontrol edin.");
+    } else {
+      Serial.printf("[OK] RC522 RFID Modulu Hazir (Firmware: 0x%02X)\n", version);
+    }
   }
 
   lockServo.attach(SERVO_PIN);
-  setServoLock(false); // Başlangıçta kilit açık
+  setServoLock(false);
 
+  WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_AP_STA);
   if (!STANDALONE_TEST_MODE) {
     connectToUpstreamWifi();
   }
 }
 
-// =========================================================================
-// ANA DÖNGÜ (LOOP)
-// =========================================================================
 void loop() {
   unsigned long now = millis();
 
-  // 1. RFID Kart Kontrolü (Her 200 ms)
   if (now - lastRfidCheckTime >= RFID_INTERVAL) {
     updateCardState();
     lastRfidCheckTime = now;
   }
 
-  // 2. Fiziksel Mola Butonu Kontrolü (Kart takılı ve onaylıysa kilit aç/kapat)
-  if (digitalRead(BTN_BREAK_PIN) == LOW && (now - lastButtonTime > 500)) {
-    lastButtonTime = now;
-    if (currentCardUid != "" && accessGranted) {
-      setServoLock(!isBreakLocked);
-    } else {
-      Serial.println("[UYARI] Mola kilidi icin once gecerli bir kart yerlestirin.");
-    }
-  }
-
-  // 3. Seri Port Üzerinden Manuel Test Komutları ('b' veya 's')
+  // Seri Port komutları
   if (Serial.available() > 0) {
     char cmd = Serial.read();
-    if (cmd == 'b' || cmd == 'B') {
+    if (!SENSORS_CONNECTED && cmd == '1') {
+      currentCardUid = "A3F9120B";
+      if (STANDALONE_TEST_MODE) {
+        accessGranted = true;
+        updatePersonalWifi(true, String(DESK_ID) + "-A3F9120B", "12345678");
+      }
+      Serial.println("\n[SIMULASYON] Burak Kahveci karti (A3F9120B) takildi.");
+      processTelemetryAndSync();
+      lastTelemetryTime = now;
+    } else if (!SENSORS_CONNECTED && cmd == '2') {
+      currentCardUid = "B4E8231C";
+      if (STANDALONE_TEST_MODE) {
+        accessGranted = true;
+        updatePersonalWifi(true, String(DESK_ID) + "-B4E8231C", "12345678");
+      }
+      Serial.println("\n[SIMULASYON] Zeynep Kaya karti (B4E8231C) takildi.");
+      processTelemetryAndSync();
+      lastTelemetryTime = now;
+    } else if (!SENSORS_CONNECTED && cmd == '0') {
+      currentCardUid = "";
+      accessGranted  = false;
+      setServoLock(false);
+      updatePersonalWifi(false, "", "");
+      Serial.println("\n[SIMULASYON] Kart cikarildi.");
+      processTelemetryAndSync();
+      lastTelemetryTime = now;
+    } else if (cmd == 'b' || cmd == 'B') {
       if (currentCardUid != "" && accessGranted) {
         setServoLock(!isBreakLocked);
       } else {
-        Serial.println("[TEST] Mola kilidini test etmek icin once RC522 uzerine kart koyun.");
+        Serial.println("[TEST] Mola kilidi icin once gecerli bir kart takin.");
       }
     } else if (cmd == 's' || cmd == 'S') {
       processTelemetryAndSync();
+      lastTelemetryTime = now;
     }
   }
 
-  // 4. Periyodik Sensör Okuma ve Telemetri Gönderimi (Her 2.5 sn)
   if (now - lastTelemetryTime >= TELEMETRY_INTERVAL) {
     processTelemetryAndSync();
     lastTelemetryTime = now;
