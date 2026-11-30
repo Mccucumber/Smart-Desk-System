@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AKÇALMASİS.Services;
 
-public class DeskBackgroundService(IServiceScopeFactory scopeFactory) : BackgroundService
+public class DeskBackgroundService(IServiceScopeFactory scopeFactory, ILogger<DeskBackgroundService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -54,11 +54,11 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory) : Backgrou
                     }
                 }
 
-                // 3. Yaklaşan/aktif randevusu olan boş masaları RESERVED yap
+                // 3. Yaklaşan (15 dk kala) veya aktif randevusu olan boş masaları RESERVED yap
                 var activeOrUpcoming = await db.Reservations
                     .Include(r => r.User)
                     .Where(r => (r.Status == "PENDING" || r.Status == "ACTIVE")
-                                && r.StartTime <= now && r.EndTime > now)
+                                && r.StartTime <= now.AddMinutes(15) && r.EndTime > now)
                     .ToListAsync(stoppingToken);
 
                 foreach (var res in activeOrUpcoming)
@@ -74,9 +74,9 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory) : Backgrou
 
                 await db.SaveChangesAsync(stoppingToken);
             }
-            catch
+            catch (Exception ex)
             {
-                // Döngünün kırılmaması için hataları yut
+                logger.LogWarning(ex, "DeskBackgroundService döngüsünde hata oluştu.");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);

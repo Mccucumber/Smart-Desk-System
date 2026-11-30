@@ -18,7 +18,11 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.Migrate();
+    db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
 }
+
+static DateTime Utc(DateTime d) => DateTime.SpecifyKind(d, DateTimeKind.Utc);
+static DateTime? UtcNullable(DateTime? d) => d.HasValue ? Utc(d.Value) : null;
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -44,9 +48,10 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
     else if (!req.IsOccupied)
         desk.OccupiedSince = null;
 
-    // Cihaz bekleyen kilit komutunu uyguladıysa komutu temizle
-    // (fiziksel buton ile web kilidi birbirini ezmesin)
-    if (desk.PendingLockCommand.HasValue && desk.PendingLockCommand == req.IsBreak)
+    // Kart çıkarıldıysa bekleyen komutu sıfırla; cihaz komutu uyguladıysa temizle
+    if (normalizedUid is null)
+        desk.PendingLockCommand = null;
+    else if (desk.PendingLockCommand.HasValue && desk.PendingLockCommand == req.IsBreak)
         desk.PendingLockCommand = null;
 
     desk.DeskName = req.DeskName;
@@ -95,14 +100,12 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
             }
             else
             {
-                // Yanlış kart: erişim yok, servo kilitlenmez
                 accessGranted = false;
                 desk.PendingLockCommand = false;
             }
         }
         else if (matchedUser is not null)
         {
-            // Randevusuz (walk-in) kayıtlı kullanıcı kartı
             accessGranted = true;
             reservedBy = matchedUser.FullName;
             var firstToken = matchedUser.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "OGRENCI";
@@ -112,7 +115,6 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
     }
     else if (reservation is not null && reservation.Status == "ACTIVE")
     {
-        // Kart çekildiyse oturumu ve Wi-Fi yayınını sonlandır
         reservation.Status = "COMPLETED";
     }
 
@@ -131,7 +133,6 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
     else
         desk.Status = "AVAILABLE";
 
-    // Zaman serisi logu (her 30 saniyede bir veya doluluk değiştiğinde kaydet)
     var lastLog = await db.TelemetryLogs
         .Where(l => l.DeskId == req.DeskId)
         .OrderByDescending(l => l.Id)
@@ -150,7 +151,6 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
 
     await db.SaveChangesAsync();
 
-    // Yetkisiz kartta asla lockCommand = true dönme
     bool? responseLockCommand = desk.PendingLockCommand;
     if (responseLockCommand == true && !accessGranted)
         responseLockCommand = false;
@@ -180,14 +180,14 @@ app.MapGet("/api/desks", async (AppDbContext db) =>
             d.AccessGranted,
             d.CardUid,
             d.ReservedBy,
-            d.ReservationEnd,
+            UtcNullable(d.ReservationEnd),
             d.WifiSsid,
             d.WifiPassword,
             d.Temperature,
             d.DistanceCm,
             d.Motion,
-            d.OccupiedSince,
-            d.LastSeen
+            UtcNullable(d.OccupiedSince),
+            Utc(d.LastSeen)
         );
     });
 
@@ -213,14 +213,14 @@ app.MapPost("/api/desks/{deskId}/lock", async (string deskId, LockRequestDto req
 
 app.MapGet("/api/desks/{deskId}/logs", async (string deskId, AppDbContext db) =>
 {
-    var logs = await db.TelemetryLogs
+    var rawLogs = await db.TelemetryLogs
         .Where(l => l.DeskId == deskId)
         .OrderByDescending(l => l.Id)
         .Take(50)
         .OrderBy(l => l.Id)
-        .Select(l => new TelemetryLogDto(l.Timestamp, l.Temperature, l.IsOccupied))
         .ToListAsync();
 
+    var logs = rawLogs.Select(l => new TelemetryLogDto(Utc(l.Timestamp), l.Temperature, l.IsOccupied));
     return Results.Ok(logs);
 });
 
@@ -236,7 +236,6 @@ app.MapGet("/api/reservations", async (AppDbContext db) =>
             r.DeskId,
             StudentName = r.User != null ? r.User.FullName : "",
             StudentNumber = r.User != null ? r.User.StudentNumber : "",
-            // SQLite tarihleri Kind=Unspecified döndürür; UTC işaretle ki tarayıcı doğru saati göstersin
             StartTime = DateTime.SpecifyKind(r.StartTime, DateTimeKind.Utc),
             EndTime = DateTime.SpecifyKind(r.EndTime, DateTimeKind.Utc),
             r.Status
@@ -248,7 +247,10 @@ app.MapGet("/api/reservations", async (AppDbContext db) =>
 
 app.MapPost("/api/reservations", async (CreateReservationRequestDto req, AppDbContext db) =>
 {
-    if (req.EndTime <= req.StartTime)
+    var startUtc = req.StartTime.ToUniversalTime();
+    var endUtc = req.EndTime.ToUniversalTime();
+
+    if (endUtc <= startUtc)
         return Results.BadRequest(new { message = "Bitiş saati başlangıç saatinden büyük olmalıdır." });
 
     var user = await db.Users.FirstOrDefaultAsync(u => u.StudentNumber == req.StudentNumber);
@@ -258,8 +260,8 @@ app.MapPost("/api/reservations", async (CreateReservationRequestDto req, AppDbCo
     var conflict = await db.Reservations.AnyAsync(r =>
         r.DeskId == req.DeskId
         && (r.Status == "PENDING" || r.Status == "ACTIVE")
-        && r.StartTime < req.EndTime
-        && r.EndTime > req.StartTime);
+        && r.StartTime < endUtc
+        && r.EndTime > startUtc);
 
     if (conflict)
         return Results.Conflict(new { message = "Seçilen saat aralığında bu masa için çakışan bir randevu var." });
@@ -268,8 +270,8 @@ app.MapPost("/api/reservations", async (CreateReservationRequestDto req, AppDbCo
     {
         DeskId = req.DeskId,
         UserId = user.Id,
-        StartTime = req.StartTime.ToUniversalTime(),
-        EndTime = req.EndTime.ToUniversalTime(),
+        StartTime = startUtc,
+        EndTime = endUtc,
         Status = "PENDING"
     };
 
