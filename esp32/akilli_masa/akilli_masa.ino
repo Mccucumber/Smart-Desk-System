@@ -58,6 +58,7 @@ const int CARD_MISS_LIMIT = 3;
 bool accessGranted  = false;
 bool isBreakLocked  = false;
 bool isLampOn       = false;
+String lastRejectedUid = "";
 int currentServoPos = -1;
 
 bool softApActive   = false;
@@ -71,12 +72,31 @@ const unsigned long RFID_INTERVAL      = 200;
 const unsigned long TELEMETRY_INTERVAL = 2500;
 
 void updateDeskLamp(bool occupied, bool onBreak) {
-  bool targetState = occupied && !onBreak;
+  bool cardRejected = currentCardUid != "" && !accessGranted; // Yetkisiz kartta lamba yanmaz
+  bool targetState = occupied && !onBreak && !cardRejected;
   if (isLampOn != targetState) {
     isLampOn = targetState;
     digitalWrite(DESK_LAMP_PIN, isLampOn ? HIGH : LOW);
     Serial.printf("[LAMBA] Calisma Isigi: %s\n", isLampOn ? "ACIK" : "KAPALI");
   }
+}
+
+// Reddedilen kart için masadaki uyarı: lamba 3 kez yanıp söner (kart başına bir kez)
+void warnRejectedCard() {
+  if (currentCardUid == "" || accessGranted) {
+    lastRejectedUid = "";
+    return;
+  }
+  if (currentCardUid == lastRejectedUid) return;
+  lastRejectedUid = currentCardUid;
+  Serial.printf("[HATA] Kart reddedildi: %s\n", currentCardUid.c_str());
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(DESK_LAMP_PIN, HIGH);
+    delay(150);
+    digitalWrite(DESK_LAMP_PIN, LOW);
+    delay(150);
+  }
+  isLampOn = false;
 }
 
 void setServoLock(bool lock) {
@@ -268,6 +288,8 @@ void processTelemetryAndSync() {
 
       if (!err) {
         accessGranted = resDoc["accessGranted"] | false;
+        updateDeskLamp(isOccupied, isBreakLocked);
+        warnRejectedCard();
 
         if (!resDoc["lockCommand"].isNull()) {
           bool cmdLock = resDoc["lockCommand"];

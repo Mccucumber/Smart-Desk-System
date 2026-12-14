@@ -3,12 +3,14 @@ using System.Security.Cryptography;
 using System.Text;
 using AKÇALMASİS.Data;
 using AKÇALMASİS.Models;
+using AKÇALMASİS.Student;
 using Microsoft.EntityFrameworkCore;
 
 namespace AKÇALMASİS.Admin;
 
 public record AdminLoginDto(string Password);
 public record AdminUserDto(string FullName, string StudentNumber, string CardUid, string PersonalWifiPassword);
+public record AdminPasswordDto(string Password);
 public record AdminExtendDto(int Minutes);
 public record AdminLockDto(bool Lock);
 
@@ -108,6 +110,19 @@ public static class AdminEndpoints
             return Results.Ok(new { ok = true });
         });
 
+        // Öğrencinin web giriş şifresini belirle
+        admin.MapPost("/users/{id:int}/password", async (int id, AdminPasswordDto req, AppDbContext db) =>
+        {
+            if ((req.Password ?? "").Length < 6)
+                return Results.BadRequest(new { message = "Giriş şifresi en az 6 karakter olmalı." });
+            var user = await db.Users.FindAsync(id);
+            if (user is null) return Results.NotFound(new { message = "Kullanıcı bulunamadı." });
+
+            user.PasswordHash = StudentEndpoints.HashPassword(req.Password!);
+            await db.SaveChangesAsync();
+            return Results.Ok(new { ok = true });
+        });
+
         admin.MapDelete("/users/{id:int}", async (int id, AppDbContext db) =>
         {
             var user = await db.Users.FindAsync(id);
@@ -184,7 +199,7 @@ public static class AdminEndpoints
 
             var newEnd = res.EndTime.AddMinutes(req.Minutes);
             var conflict = await db.Reservations.AnyAsync(r =>
-                r.Id != id && r.DeskId == res.DeskId
+                r.Id != id && (r.DeskId == res.DeskId || r.UserId == res.UserId)
                 && (r.Status == "PENDING" || r.Status == "ACTIVE")
                 && r.StartTime < newEnd && r.EndTime > res.StartTime);
             if (conflict)
@@ -221,6 +236,10 @@ public static class AdminEndpoints
                 d.DistanceCm,
                 d.Motion,
                 OccupiedSince = Utc(d.OccupiedSince),
+                AbsentSince = Utc(d.AbsentSince),
+                BreakStartedAt = Utc(d.BreakStartedAt),
+                BreakEndsAt = Utc(d.BreakEndsAt),
+                CardForgotten = d.CardUid != null && d.ReleasedCardUid == d.CardUid,
                 LastSeen = Utc(d.LastSeen)
             }));
         });
@@ -250,6 +269,8 @@ public static class AdminEndpoints
             desk.AccessGranted = false;
             desk.WifiSsid = null;
             desk.WifiPassword = null;
+            desk.ClearSessionTimers();
+            desk.ReleasedCardUid = null;
             desk.ReservedBy = null;
             desk.ReservationEnd = null;
             desk.Status = desk.IsOccupied ? "OCCUPIED" : "AVAILABLE";

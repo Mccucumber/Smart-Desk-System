@@ -1,0 +1,36 @@
+/* Öğrenci ekranı ve giriş sayfasının ortak stilleri.
+   60-30-10: %60 zemin (--bg), %30 yüzey (--surface, --raised), %10 vurgu (--accent).
+   Durum renkleri yalnızca masa çizimi, durum yazısı ve dolu saatlerde kullanılır. */
+:root {
+  --bg: #0f151c;
+  --surface: #1c2732; --raised: #293643; --line: #364553;
+  --accent: #2f6fed; --accent-hover: #4580f2;
+  --text: #f0f4f8; --text-2: #c5d0da; --muted: #98a7b5;
+  --free: #3ecf7a; --reserved: #facc15; --busy: #f2605d; --break: #b794f6; --error: #ff9152;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; line-height: 1.45; font-variant-numeric: tabular-nums; }
+h1, h2, p { margin: 0; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); font-size: 14px; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+button, .button { display: inline-block; border: 1px solid transparent; border-radius: 8px; padding: 11px 18px; font: inherit; font-size: 15px; font-weight: 600; text-align: center; text-decoration: none; white-space: nowrap; cursor: pointer; background: var(--accent); color: #fff; }
+button:hover, .button:hover { background: var(--accent-hover); }
+button:disabled { opacity: .55; cursor: default; }
+.quiet { background: transparent; color: var(--text); border-color: var(--line); }
+.quiet:hover { background: var(--raised); }
+.small { padding: 7px 13px; font-size: 14px; }
+.wide { width: 100%; }
+
+label { display: block; padding: 0; font-size: 14px; color: var(--text-2); margin-bottom: 6px; }
+input, select { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 15px; }
+.field { margin-top: 16px; }
+.msg { font-size: 14px; color: #ff9a97; margin-top: 12px; } .msg.ok { color: var(--free); } .msg:empty { display: none; }
+
+/* Yan yana seçenekler (öğrenci/yönetici) */
+.choices { display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: var(--bg); }
+.choices button { flex: 1; padding: 8px 4px; font-size: 14px; background: transparent; color: var(--text-2); }
+.choices button:hover { background: var(--raised); }
+.choices button[aria-pressed="true"] { background: var(--accent); color: #fff; }

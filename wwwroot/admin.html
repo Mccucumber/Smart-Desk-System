@@ -6,9 +6,9 @@
 <title>AKÇALMASİS - Admin Paneli</title>
 <style>
   :root {
-    --bg: #111827; --surface: #1f2937; --surface-2: #273244; --border: #374151;
+    --bg: #0f151c; --surface: #1c2732; --surface-2: #293643; --border: #364553;
     --text: #f9fafb; --text-2: #d1d5db; --muted: #9ca3af;
-    --accent: #2563eb; --accent-h: #1d4ed8;
+    --accent: #2f6fed; --accent-h: #4580f2;
     --series-1: #338ced;            /* tek seri: sıcaklık / doluluk */
     --grid: #2f3a4b;
     --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
@@ -25,16 +25,21 @@
   .panel { background: var(--surface); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
   .panel h2 { font-size: 16px; margin: 0 0 12px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
-  .card { background: var(--surface); border-radius: 12px; padding: 16px; border-left: 6px solid #6b7280; }
-  .card.AVAILABLE { border-left-color: #22c55e; } .card.RESERVED { border-left-color: #3b82f6; }
-  .card.OCCUPIED { border-left-color: #ef4444; }  .card.BREAK { border-left-color: #f59e0b; }
-  .card.offline { opacity: .6; }
+  .card { --status: var(--muted); background: var(--surface); border-radius: 12px; overflow: hidden; }
+  .card.AVAILABLE { --status: #3ecf7a; } .card.RESERVED { --status: #facc15; }
+  .card.OCCUPIED { --status: #f2605d; } .card.BREAK { --status: #b794f6; }
+  .card.WRONG_CARD { --status: #ff9152; box-shadow: 0 0 0 2px #ff9152; }
+  .scene { background: var(--surface-2); color: var(--status); } .scene svg { display: block; width: 100%; height: 120px; }
+  .card-body { padding: 16px; }
+  .card-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .state { color: var(--status); font-weight: 700; font-size: 16px; white-space: nowrap; }
+  .offline-note { color: var(--warning); }
   .meta { font-size: 13.5px; line-height: 1.7; color: var(--text-2); margin-top: 8px; }
-  .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--border); }
   label { display: block; font-size: 13px; margin-top: 10px; color: var(--text-2); }
   input, select, button { width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
   button { cursor: pointer; background: var(--accent); border: none; font-weight: 600; color: #fff; }
   button:hover { background: var(--accent-h); }
+  button:disabled { opacity: .4; cursor: default; }
   button.secondary { background: var(--border); } button.secondary:hover { background: #4b5563; }
   button.danger { background: #b91c1c; } button.danger:hover { background: #991b1b; }
   button.sm { width: auto; padding: 5px 10px; font-size: 12.5px; margin: 2px; }
@@ -77,23 +82,10 @@
   .empty { color: var(--muted); font-size: 14px; padding: 18px 0; }
   .legend { display: flex; gap: 14px; font-size: 12.5px; color: var(--text-2); margin: 2px 0 6px; }
   .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
-  /* Giriş */
-  #login { max-width: 360px; margin: 12vh auto; }
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
-
-<!-- ================= GİRİŞ ================= -->
-<div id="login" class="panel">
-  <h2>Admin Girişi</h2>
-  <form id="loginForm">
-    <label for="password">Şifre</label>
-    <input id="password" type="password" autocomplete="current-password" required />
-    <button type="submit">Giriş Yap</button>
-    <div id="loginMsg" class="msg err"></div>
-  </form>
-</div>
 
 <!-- ================= PANEL ================= -->
 <div id="app" class="hidden">
@@ -183,8 +175,8 @@
   </main>
 </div>
 
+<script src="desk-scene.js"></script>
 <script>
-const statusLabels = { AVAILABLE: "Müsait", RESERVED: "Rezerve", OCCUPIED: "Dolu", BREAK: "Molada" };
 const resLabels = { PENDING: "Bekliyor", ACTIVE: "Aktif", COMPLETED: "Tamamlandı", CANCELLED: "İptal" };
 let token = sessionStorage.getItem("adminToken");
 let currentTab = "desks";
@@ -211,34 +203,23 @@ async function api(path, opts = {}) {
     headers: { "Content-Type": "application/json", "X-Admin-Token": token || "", ...(opts.headers || {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
-  if (res.status === 401 && path !== "/login") { logout(); throw new Error("Oturum sona erdi."); }
+  if (res.status === 401) { logout(); throw new Error("Oturum sona erdi."); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.message || "İşlem başarısız (" + res.status + ")");
   return data;
 }
 
-// ================= GİRİŞ =================
-document.getElementById("loginForm").addEventListener("submit", async e => {
-  e.preventDefault();
-  try {
-    const data = await api("/login", { method: "POST", body: { password: document.getElementById("password").value } });
-    token = data.token;
-    sessionStorage.setItem("adminToken", token);
-    showApp();
-  } catch (err) { setMsg("loginMsg", err.message); }
-});
-
+// ================= OTURUM =================
+// Giriş ortak sayfadan yapılır (login.html)
 function logout() {
-  if (token) fetch("/api/admin/logout", { method: "POST", headers: { "X-Admin-Token": token } }).catch(() => {});
+  if (token) fetch("/api/admin/logout", { method: "POST", headers: { "X-Admin-Token": token }, keepalive: true }).catch(() => {});
   token = null;
   sessionStorage.removeItem("adminToken");
-  document.getElementById("app").classList.add("hidden");
-  document.getElementById("login").classList.remove("hidden");
+  location.replace("/login.html#yonetici");
 }
 document.getElementById("logoutBtn").onclick = logout;
 
 function showApp() {
-  document.getElementById("login").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
   switchTab(currentTab);
 }
@@ -297,24 +278,29 @@ async function loadDesks() {
   c.innerHTML = desks.map(d => {
     const pending = d.pendingLockCommand === true ? "Kilitleme bekleniyor…" : d.pendingLockCommand === false ? "Kilit açma bekleniyor…" : "";
     return `
-    <div class="card ${esc(d.status)} ${d.isOnline ? "" : "offline"}">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+    <div class="card ${esc(d.status)}">
+      <div class="scene">${scene(d.status)}</div>
+      <div class="card-body">
+      <div class="card-title">
         <strong>${esc(d.deskName)} (${esc(d.deskId)})</strong>
-        <span class="badge">${d.isOnline ? esc(statusLabels[d.status] ?? d.status) : "Çevrimdışı"}</span>
+        <span class="state">${esc(statusLabels[d.status] ?? d.status)}</span>
       </div>
       <div class="meta">
         <div>Yetki: <strong>${d.accessGranted ? "Onaylı" : "Yok"}</strong> · Kilit: <strong>${d.isBreak ? "KİLİTLİ" : "Açık"}</strong> ${pending ? `<em>(${pending})</em>` : ""}</div>
         <div>Kullanıcı: <strong>${esc(d.reservedBy ?? "-")}</strong>${d.reservationEnd ? ` · bitiş ${fmtClock(d.reservationEnd)}` : ""}</div>
-        <div>Kart UID: <strong>${esc(d.cardUid ?? "Yok")}</strong></div>
+        <div>Kart UID: <strong>${esc(d.cardUid ?? "Yok")}</strong>${d.cardForgotten ? ` · <span class="offline-note">Unutulmuş kart, oturum kapatıldı</span>` : ""}</div>
+        ${d.breakStartedAt ? `<div>Mola başlangıcı: <strong>${fmtClock(d.breakStartedAt)}</strong>${d.breakEndsAt ? ` · en geç dönüş <strong>${fmtClock(d.breakEndsAt)}</strong>` : ""}</div>` : ""}
+        ${d.absentSince ? `<div>Masada kimse algılanmıyor: <strong>${fmtClock(d.absentSince)}</strong> saatinden beri</div>` : ""}
         <div>Sıcaklık: <strong>${d.temperature} °C</strong> · Mesafe: <strong>${d.distanceCm} cm</strong> · Hareket: <strong>${d.motion ? "Var" : "Yok"}</strong></div>
         ${d.wifiSsid ? `<div>Wi-Fi: <strong>${esc(d.wifiSsid)}</strong> / <code>${esc(d.wifiPassword)}</code></div>` : ""}
-        <div style="color:var(--muted)">Son sinyal: ${fmtTime(d.lastSeen)}</div>
+        <div style="color:var(--muted)">${d.isOnline ? "Çevrimiçi" : `<span class="offline-note">Çevrimdışı</span>`} · Son sinyal: ${fmtTime(d.lastSeen)}</div>
       </div>
       <div class="btn-row">
         <button onclick="deskAction('${esc(d.deskId)}','lock',true)" ${d.accessGranted ? "" : "disabled title='Onaylı kart yok'"}>Kilitle</button>
         <button class="secondary" onclick="deskAction('${esc(d.deskId)}','lock',false)">Kilidi Aç</button>
         <button class="secondary" onclick="deskAction('${esc(d.deskId)}','reset')">Sıfırla</button>
         <button class="danger" onclick="deskAction('${esc(d.deskId)}','delete')">Sil</button>
+      </div>
       </div>
     </div>`;
   }).join("");
@@ -356,7 +342,7 @@ function renderUsers() {
     <tr>
       <td>${esc(u.fullName)}</td><td>${esc(u.studentNumber)}</td><td><code>${esc(u.cardUid)}</code></td>
       <td><code>${esc(u.personalWifiPassword)}</code></td><td>${u.reservationCount}</td>
-      <td style="white-space:nowrap"><button class="sm secondary" onclick="editUser(${u.id})">Düzenle</button><button class="sm danger" onclick="deleteUser(${u.id})">Sil</button></td>
+      <td style="white-space:nowrap"><button class="sm secondary" onclick="editUser(${u.id})">Düzenle</button><button class="sm secondary" onclick="setPassword(${u.id})">Giriş şifresi</button><button class="sm danger" onclick="deleteUser(${u.id})">Sil</button></td>
     </tr>`).join("");
 }
 function editUser(id) { editingUserId = id; renderUsers(); }
@@ -370,6 +356,14 @@ async function saveUser(id) {
     setMsg("userMsg", "Kullanıcı güncellendi.", true);
     await loadUsers(); loadUnknownCards();
   } catch (err) { setMsg("userMsg", err.message); }
+}
+
+async function setPassword(id) {
+  const u = users.find(x => x.id === id);
+  const password = prompt(`${u.fullName} için yeni web giriş şifresi (en az 6 karakter):`);
+  if (password === null) return;
+  try { await api(`/users/${id}/password`, { method: "POST", body: { password } }); setMsg("userMsg", "Giriş şifresi güncellendi.", true); }
+  catch (err) { setMsg("userMsg", err.message); }
 }
 
 async function deleteUser(id) {
@@ -583,7 +577,7 @@ function drawOcc(logs, from, to) {
 }
 
 // Sayfa açılışında kayıtlı oturum varsa direkt panele geç
-if (token) showApp();
+if (token) showApp(); else logout();
 </script>
 </body>
 </html>
