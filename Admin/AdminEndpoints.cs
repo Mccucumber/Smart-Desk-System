@@ -13,6 +13,7 @@ public record AdminUserDto(string FullName, string StudentNumber, string CardUid
 public record AdminPasswordDto(string Password);
 public record AdminExtendDto(int Minutes);
 public record AdminLockDto(bool Lock);
+public record AdminClosedDto(bool Closed);
 
 public static class AdminEndpoints
 {
@@ -222,12 +223,15 @@ public static class AdminEndpoints
                 d.DeskId,
                 d.DeskName,
                 d.Status,
+                d.IsClosed,
                 IsOnline = (now - d.LastSeen).TotalSeconds <= 10,
                 d.IsOccupied,
                 d.IsBreak,
                 d.AccessGranted,
                 d.PendingLockCommand,
                 d.CardUid,
+                d.SessionCardUid,
+                d.BreakRequested,
                 d.ReservedBy,
                 ReservationEnd = Utc(d.ReservationEnd),
                 d.WifiSsid,
@@ -249,11 +253,55 @@ public static class AdminEndpoints
             var desk = await db.Desks.FindAsync(deskId);
             if (desk is null) return Results.NotFound(new { message = "Masa bulunamadı." });
 
-            // Güvenlik kuralı: onaylı kart yokken servo asla kilitlenmez
-            if (req.Lock && !desk.AccessGranted)
-                return Results.BadRequest(new { message = "Onaylı aktif kart olmadan mola kilidi aktif edilemez." });
+            // Cep yalnızca öğrenci molaya çıkıp kartını alınca kilitlenir; görevli yalnızca açabilir
+            if (req.Lock)
+                return Results.BadRequest(new { message = "Cep, öğrenci molaya çıkıp kartını alınca kendiliğinden kilitlenir." });
 
-            desk.PendingLockCommand = req.Lock;
+            if (desk.BreakStartedAt is not null)
+            {
+                desk.BreakReturning = true;
+                desk.BreakReturnOpenedAt = DateTime.UtcNow;
+            }
+            desk.PendingLockCommand = desk.IsBreak ? false : null;
+            await db.SaveChangesAsync();
+            return Results.Ok(new { ok = true });
+        });
+
+        // Bakım/arıza: masayı kapat veya yeniden aç
+        admin.MapPost("/desks/{deskId}/closed", async (string deskId, AdminClosedDto req, AppDbContext db) =>
+        {
+            var desk = await db.Desks.FindAsync(deskId);
+            if (desk is null) return Results.NotFound(new { message = "Masa bulunamadı." });
+
+            var now = DateTime.UtcNow;
+            desk.IsClosed = req.Closed;
+            if (req.Closed)
+            {
+                // Şu anki oturum biter, başlamış/yaklaşan randevu düşer; ileri tarihli randevular kalır
+                var current = await db.Reservations
+                    .Where(r => r.DeskId == deskId && (r.Status == "PENDING" || r.Status == "ACTIVE")
+                                && r.StartTime <= now.AddMinutes(15) && r.EndTime > now)
+                    .ToListAsync();
+                foreach (var r in current) r.Status = r.Status == "ACTIVE" ? "COMPLETED" : "CANCELLED";
+
+                if (desk.CardUid is not null && desk.CardUid == desk.SessionCardUid)
+                    desk.ReleasedCardUid = desk.CardUid;
+                desk.SessionCardUid = null;
+                desk.AccessGranted = false;
+                desk.WifiSsid = null;
+                desk.WifiPassword = null;
+                desk.ClearSessionTimers();
+                desk.ReservedBy = null;
+                desk.ReservationEnd = null;
+                desk.IsOccupied = false;
+                desk.Status = "CLOSED";
+                desk.PendingLockCommand = desk.CardUid is null && !desk.IsBreak ? true : null;
+            }
+            else
+            {
+                desk.Status = "AVAILABLE";
+                desk.PendingLockCommand = desk.IsBreak ? false : null;
+            }
             await db.SaveChangesAsync();
             return Results.Ok(new { ok = true });
         });
@@ -264,8 +312,8 @@ public static class AdminEndpoints
             var desk = await db.Desks.FindAsync(deskId);
             if (desk is null) return Results.NotFound(new { message = "Masa bulunamadı." });
 
-            desk.PendingLockCommand = false;
-            desk.IsBreak = false;
+            desk.PendingLockCommand = desk.IsBreak ? false : null;
+            desk.SessionCardUid = null;
             desk.AccessGranted = false;
             desk.WifiSsid = null;
             desk.WifiPassword = null;
@@ -273,7 +321,7 @@ public static class AdminEndpoints
             desk.ReleasedCardUid = null;
             desk.ReservedBy = null;
             desk.ReservationEnd = null;
-            desk.Status = desk.IsOccupied ? "OCCUPIED" : "AVAILABLE";
+            desk.Status = desk.IsClosed ? "CLOSED" : desk.IsOccupied ? "OCCUPIED" : "AVAILABLE";
             await db.SaveChangesAsync();
             return Results.Ok(new { ok = true });
         });

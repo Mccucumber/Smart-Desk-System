@@ -1,7 +1,7 @@
 namespace AKÇALMASİS.Services;
 
 /// <summary>Masa kullanım ve randevu kuralları (appsettings.json "Rules"). 0 yazılan sınır o kuralı kapatır.</summary>
-public record DeskRules(TimeSpan? AbsentLimit, TimeSpan? BreakLimit, double BreakMinutesPerHour, int PresenceDistanceCm,
+public record DeskRules(TimeSpan? AbsentLimit, TimeSpan? BreakLimit, double BreakMinutesPerHour, TimeSpan ReturnWindow, int PresenceDistanceCm,
     int MaxDaysAhead, double MaxDailyHours, int MaxOpenReservations)
 {
     public static DeskRules From(IConfiguration config)
@@ -15,6 +15,7 @@ public record DeskRules(TimeSpan? AbsentLimit, TimeSpan? BreakLimit, double Brea
             Limit("AbsentMinutes", 20),
             Limit("BreakMinutes", 30),
             config.GetValue("Rules:BreakMinutesPerHour", 10.0),
+            TimeSpan.FromMinutes(config.GetValue("Rules:ReturnWindowMinutes", 2.0)),
             config.GetValue("Rules:PresenceDistanceCm", 45),
             config.GetValue("Rules:MaxDaysAhead", 7),
             config.GetValue("Rules:MaxDailyHours", 8.0),

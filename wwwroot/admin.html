@@ -29,6 +29,7 @@
   .card.AVAILABLE { --status: #3ecf7a; } .card.RESERVED { --status: #facc15; }
   .card.OCCUPIED { --status: #f2605d; } .card.BREAK { --status: #b794f6; }
   .card.WRONG_CARD { --status: #ff9152; box-shadow: 0 0 0 2px #ff9152; }
+  .card.CLOSED { --status: #8b98a5; opacity: .85; }
   .scene { background: var(--surface-2); color: var(--status); } .scene svg { display: block; width: 100%; height: 120px; }
   .card-body { padding: 16px; }
   .card-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -288,7 +289,7 @@ async function loadDesks() {
       <div class="meta">
         <div>Yetki: <strong>${d.accessGranted ? "Onaylı" : "Yok"}</strong> · Kilit: <strong>${d.isBreak ? "KİLİTLİ" : "Açık"}</strong> ${pending ? `<em>(${pending})</em>` : ""}</div>
         <div>Kullanıcı: <strong>${esc(d.reservedBy ?? "-")}</strong>${d.reservationEnd ? ` · bitiş ${fmtClock(d.reservationEnd)}` : ""}</div>
-        <div>Kart UID: <strong>${esc(d.cardUid ?? "Yok")}</strong>${d.cardForgotten ? ` · <span class="offline-note">Unutulmuş kart, oturum kapatıldı</span>` : ""}</div>
+        <div>Kart UID: <strong>${esc(d.cardUid ?? (d.sessionCardUid ? "Öğrencide (mola)" : "Yok"))}</strong>${d.breakRequested ? " · <em>molaya çıkıyor, kartı alması bekleniyor</em>" : ""}${d.cardForgotten ? ` · <span class="offline-note">Unutulmuş kart, oturum kapatıldı</span>` : ""}</div>
         ${d.breakStartedAt ? `<div>Mola başlangıcı: <strong>${fmtClock(d.breakStartedAt)}</strong>${d.breakEndsAt ? ` · en geç dönüş <strong>${fmtClock(d.breakEndsAt)}</strong>` : ""}</div>` : ""}
         ${d.absentSince ? `<div>Masada kimse algılanmıyor: <strong>${fmtClock(d.absentSince)}</strong> saatinden beri</div>` : ""}
         <div>Sıcaklık: <strong>${d.temperature} °C</strong> · Mesafe: <strong>${d.distanceCm} cm</strong> · Hareket: <strong>${d.motion ? "Var" : "Yok"}</strong></div>
@@ -296,7 +297,7 @@ async function loadDesks() {
         <div style="color:var(--muted)">${d.isOnline ? "Çevrimiçi" : `<span class="offline-note">Çevrimdışı</span>`} · Son sinyal: ${fmtTime(d.lastSeen)}</div>
       </div>
       <div class="btn-row">
-        <button onclick="deskAction('${esc(d.deskId)}','lock',true)" ${d.accessGranted ? "" : "disabled title='Onaylı kart yok'"}>Kilitle</button>
+        <button class="secondary" onclick="deskAction('${esc(d.deskId)}','closed',${!d.isClosed})">${d.isClosed ? "Masayı aç" : "Masayı kapat"}</button>
         <button class="secondary" onclick="deskAction('${esc(d.deskId)}','lock',false)">Kilidi Aç</button>
         <button class="secondary" onclick="deskAction('${esc(d.deskId)}','reset')">Sıfırla</button>
         <button class="danger" onclick="deskAction('${esc(d.deskId)}','delete')">Sil</button>
@@ -309,6 +310,10 @@ async function loadDesks() {
 async function deskAction(id, action, lock) {
   try {
     if (action === "lock") await api(`/desks/${encodeURIComponent(id)}/lock`, { method: "POST", body: { lock } });
+    if (action === "closed") {
+      if (lock && !confirm(`${id} kapatılsın mı? Açık oturum biter, şu anki randevu iptal olur ve yeni randevu alınamaz.`)) return;
+      await api(`/desks/${encodeURIComponent(id)}/closed`, { method: "POST", body: { closed: lock } });
+    }
     if (action === "reset") {
       if (!confirm(`${id} kilidi zorla açılıp oturum bilgileri sıfırlansın mı?`)) return;
       await api(`/desks/${encodeURIComponent(id)}/reset`, { method: "POST" });

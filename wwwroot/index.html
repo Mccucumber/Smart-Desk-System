@@ -6,11 +6,19 @@
 <title>AKÇALMASİS - Akıllı Çalışma Masası Sistemleri</title>
 <link rel="stylesheet" href="app.css" />
 <style>
-  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 28px; background: var(--surface); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 40px; background: var(--surface); }
   .brand { line-height: 1.25; } .brand strong { font-size: 18px; } .brand span { display: block; color: var(--muted); font-size: 14px; }
   #account { display: flex; align-items: center; gap: 14px; font-size: 15px; }
-  main { max-width: 1240px; margin: 0 auto; padding: 32px 28px 48px; display: grid; grid-template-columns: minmax(0, 1fr) 370px; gap: 36px; align-items: start; }
+  /* Masalar solda, öğrenci paneli sağda; geniş ekranda kenar boşlukları da kullanılır */
+  main { max-width: 1920px; margin: 0 auto; padding: 32px 40px 48px; display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 40px; align-items: start; }
   main:has(#member.hidden) { grid-template-columns: minmax(0, 1fr); }
+  #member { display: grid; gap: 18px; }
+  /* Geniş ekranda panel iki sütun: oturum ve randevularım | randevu al */
+  @media (min-width: 1500px) {
+    main { grid-template-columns: minmax(0, 1fr) 820px; }
+    #member { grid-template-columns: 1fr 1fr; align-items: start; }
+    #session, #mine { grid-column: 1; } #book { grid-column: 2; grid-row: 1 / span 2; }
+  }
   #summary { font-size: 30px; line-height: 1.2; font-weight: 650; text-wrap: balance; }
   #desks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 20px; margin-top: 24px; }
 
@@ -18,6 +26,9 @@
   .desk.AVAILABLE { --status: var(--free); } .desk.RESERVED { --status: var(--reserved); }
   .desk.OCCUPIED { --status: var(--busy); } .desk.BREAK { --status: var(--break); }
   .desk.WRONG_CARD { --status: var(--error); box-shadow: 0 0 0 2px var(--error); }
+  .desk.offline, .desk.CLOSED { --status: var(--muted); box-shadow: none; }
+  .desk.CLOSED { opacity: .75; }
+  .desk.mine { box-shadow: 0 0 0 2px var(--accent); } .desk.mine .state { color: #7fa8ff; }
   .card-error { color: var(--error); font-size: 15px; font-weight: 600; margin-top: 6px; }
   .scene { background: var(--raised); color: var(--status); }
   .scene svg { display: block; width: 100%; height: 138px; }
@@ -33,14 +44,15 @@
   .hours { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; margin-top: 5px; }
 
   .panel { background: var(--surface); border-radius: 14px; padding: 22px; }
-  .panel + .panel { margin-top: 18px; } #session.hidden + .panel { margin-top: 0; }
   .panel h2 { font-size: 18px; }
-  #session dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 14px 0 18px; font-size: 15px; }
+  #session dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 14px 0 0; font-size: 15px; }
   #session dt { color: var(--muted); } #session dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  #session .actions { display: grid; gap: 10px; margin-top: 18px; }
+  button.end { background: #d64541; } button.end:hover { background: #bd3834; }
   #endText { margin: 12px 0 0; }
   .note { color: var(--reserved); font-size: 14px; margin-top: 4px; } .note:empty { display: none; }
-  #session .info { font-size: 15px; margin: 0 0 16px; color: var(--text-2); } #session .info.warn { color: var(--reserved); font-weight: 600; }
-  #session h2 + .info { margin: 10px 0 0; }
+  #session .info.blue { color: #7fa8ff; } #session .late { color: var(--busy); font-weight: 700; }
+  #session .info { font-size: 15px; margin: 14px 0 0; color: var(--text-2); } #session .info.warn { color: var(--reserved); font-weight: 600; }
   #resForm button[type=submit] { margin-top: 16px; }
   .res { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 15px; }
   .res:first-child { border-top: 0; } .res:last-child { padding-bottom: 0; }
@@ -63,14 +75,14 @@
   <div id="account" class="hidden"><span id="userName"></span><button class="quiet small" id="logoutBtn">Çıkış</button></div>
 </header>
 <main>
-  <section>
+  <section id="deskArea">
     <h1 id="summary">Masalar yükleniyor…</h1>
     <div id="desks"></div>
   </section>
 
   <section id="member" class="hidden">
     <div id="session" class="panel hidden"></div>
-    <div class="panel">
+    <div id="book" class="panel">
       <h2>Randevu al</h2>
       <form id="resForm">
         <div class="field"><label for="deskId">Masa</label><select id="deskId"></select></div>
@@ -94,7 +106,7 @@
       </form>
       <div id="resMsg" class="msg" role="status"></div>
     </div>
-    <div class="panel">
+    <div id="mine" class="panel">
       <h2>Randevularım</h2>
       <div id="myReservations"></div>
     </div>
@@ -108,6 +120,7 @@ const HOUR = 3600000, WINDOW = 12 * HOUR; // zaman çubuğu: içinde bulunulan s
 let token = sessionStorage.getItem("studentToken");
 let desks = [];
 let myOpen = []; // öğrencinin bekleyen ve aktif randevuları
+let myDesk = null; // öğrencinin oturduğu masa (randevulu ya da randevusuz)
 let autoStart = true; // öğrenci saati elle değiştirene kadar ilk boş saat seçilir
 
 const $ = id => document.getElementById(id);
@@ -154,22 +167,22 @@ async function loadDesks() {
     desks = await res.json();
   } catch { $("summary").textContent = "Sunucuya ulaşılamıyor"; return; }
 
-  const now = new Date(), free = desks.filter(d => d.status === "AVAILABLE").length;
+  const now = new Date(), free = desks.filter(d => d.isOnline && d.status === "AVAILABLE").length;
   $("summary").textContent = !desks.length ? "Henüz kayıtlı masa yok" : free ? `Şu an ${free} masa müsait` : "Şu an müsait masa yok";
 
   setHtml("desks", desks.map(d => `
-    <article class="desk ${esc(d.status)}">
+    <article class="desk ${esc(d.status)}${d.isOnline ? "" : " offline"}${d.deskId === myDesk ? " mine" : ""}">
       <div class="scene">${scene(d.status)}</div>
       <div class="body">
-        <div class="title"><h2>${esc(d.deskName)}</h2><span class="state">${esc(statusLabels[d.status] ?? d.status)}</span></div>
-        ${d.cardError ? `<p class="card-error" role="alert">${esc(d.cardError)}</p>` : ""}
+        <div class="title"><h2>${esc(d.deskName)}</h2><span class="state">${!d.isOnline ? "Bağlantı yok" : d.deskId === myDesk ? (d.status === "BREAK" ? "Moladasınız" : "Sizin masanız") : esc(statusLabels[d.status] ?? d.status)}</span></div>
+        ${d.cardError && d.isOnline ? `<p class="card-error" role="alert">${esc(d.cardError)}</p>` : ""}
         ${timeline(d.busy, now)}
       </div>
     </article>`).join(""));
 
   const selected = $("deskId").value;
-  setHtml("deskId", desks.map(d => `<option value="${esc(d.deskId)}">${esc(d.deskName)}</option>`).join(""));
-  if (selected) $("deskId").value = selected;
+  setHtml("deskId", desks.map(d => `<option value="${esc(d.deskId)}"${d.status === "CLOSED" ? " disabled" : ""}>${esc(d.deskName)}${d.status === "CLOSED" ? " (kapalı)" : ""}</option>`).join(""));
+  if (selected && desks.some(d => d.deskId === selected && d.status !== "CLOSED")) $("deskId").value = selected;
   if (token && autoStart && document.activeElement !== $("startTime")) pickFreeStart();
 }
 // ---------- Giriş yapan öğrenci ----------
@@ -186,30 +199,63 @@ async function loadMe() {
   $("userName").textContent = me.fullName;
 
   const s = me.session;
-  $("session").classList.toggle("hidden", !s && !me.forgottenCardDesk);
-  if (!s && me.forgottenCardDesk) setHtml("session", `
-      <h2>Oturumunuz kapandı</h2>
-      <p class="info">Süre içinde masaya dönmediğiniz için masa boşaltıldı. Kartınız hâlâ ${esc(me.forgottenCardDesk)} üzerinde. Devam etmek için kartı çıkarıp yeniden takın.</p>`);
+  if (myDesk !== (s?.deskId ?? null)) { myDesk = s?.deskId ?? null; loadDesks(); }
+  // Kart takılmadan önce: başlamış ya da 15 dk içinde başlayacak randevu
+  const now = Date.now();
+  const upcoming = s ? null : me.reservations.find(r => r.status === "PENDING"
+    && new Date(r.startTime) - 15 * MINUTE <= now && new Date(r.endTime) > now);
+  $("session").classList.toggle("hidden", !s && !upcoming && !me.forgottenCardDesk);
+  if (!s && upcoming) {
+    const started = new Date(upcoming.startTime) <= now;
+    const quota = me.breakMinutesPerHour > 0 ? Math.round((new Date(upcoming.endTime) - new Date(upcoming.startTime)) / HOUR * me.breakMinutesPerHour) : null;
+    const single = quota === null ? me.singleBreakMinutes : me.singleBreakMinutes ? Math.min(quota, me.singleBreakMinutes) : quota;
+    const deskName = desks.find(d => d.deskId === upcoming.deskId)?.deskName ?? upcoming.deskId;
+    setHtml("session", `
+      <h2>${started ? "Randevunuz başladı" : "Randevunuz yaklaşıyor"}</h2>
+      <dl>
+        <dt>Masa</dt><dd>${esc(deskName)}</dd>
+        <dt>Saat</dt><dd>${range(upcoming.startTime, upcoming.endTime)}</dd>
+        ${quota !== null ? `<dt>Mola hakkı</dt><dd>${quota} dk</dd>` : ""}
+      </dl>
+      ${desks.find(d => d.deskId === upcoming.deskId)?.status === "WRONG_CARD"
+        ? `<p class="info warn" role="alert">Masanızın cebinde başka bir kart var. Görevliye başvurun; kart çıkana kadar randevunuz iptal olmaz.</p>`
+        : `<p class="info">Kartınızı ${clock(new Date(upcoming.startTime).getTime() + 15 * MINUTE)} saatine kadar masaya yerleştirin, yoksa randevu iptal olur.</p>`}
+      <div class="actions">
+        <button class="wide" disabled title="Kartınızı takınca açılır">Molaya çık${single ? ` (en fazla ${Math.floor(single)} dk)` : ""}</button>
+        <button class="wide quiet" onclick="cancelReservation(${upcoming.id})">Randevuyu iptal et</button>
+      </div>`);
+  }
+  if (!s && !upcoming && me.forgottenCardDesk) setHtml("session", `
+      <p class="info" style="margin:0">Kartınız hâlâ ${esc(me.forgottenCardDesk)} üzerinde, lütfen alın.</p>`);
   if (s) {
-    const pending = s.pendingLockCommand !== null;
-    const info = s.isBreak
-      ? (s.breakEndsAt ? `<p class="info">Bu saate kadar dönmezseniz masa boşaltılır.</p>` : "")
-      : s.absentCloseAt ? `<p class="info warn" role="alert">Masada görünmüyorsunuz. ${clock(s.absentCloseAt)} saatine kadar dönmezseniz masa boşaltılır.</p>`
-      : s.awaitingReturn ? `<p class="info">Yeni mola için önce masanıza dönün.</p>` : "";
+    const returning = s.isBreak && s.breakReturning;
     const noBreakLeft = s.breakLeftMinutes !== null && s.breakLeftMinutes < 1;
     const startLabel = noBreakLeft ? "Mola hakkınız bitti" : "Molaya çık" + (s.breakLimitMinutes ? ` (en fazla ${Math.floor(s.breakLimitMinutes) || "<1"} dk)` : "");
+    // Molada kart öğrencinin yanındadır (turnike için); boş cep kilitlenir, masa ona ayrılı kalır
+    const title = returning ? "Cep açıldı" : s.isBreak ? "Moladasınız" : "Oturumunuz açık";
+    const info = returning ? `<p class="info">Kartınızı cebe takın, mola kart takılınca biter.${s.returnOpenUntil ? ` Cep ${clock(s.returnOpenUntil)} saatine kadar açık, sonra yeniden kilitlenir.` : ""}</p>`
+      : s.breakRequested ? `<p class="info">Kartınızı cepten alın. Boş cep kilitlenir, masa size ayrılı kalır.</p>`
+      : s.isBreak ? `<p class="info blue">Kartınız yanınızda, cep kilitli. Döndüğünüzde "Molayı bitir"e basın, cep açılınca kartınızı takın.</p>`
+      : s.absentCloseAt ? `<p class="info warn" role="alert">Masada görünmüyorsunuz. ${clock(s.absentCloseAt)} saatine kadar dönmezseniz masa boşaltılır.</p>` : "";
+    const breakButton = returning ? `<button class="wide" disabled>Kart bekleniyor…</button>`
+      : s.isBreak ? `<button class="wide" onclick="toggleBreak(false)">Molayı bitir</button>`
+      : `<button class="wide" onclick="toggleBreak(true)" ${noBreakLeft ? "disabled" : ""}>${startLabel}</button>`;
     setHtml("session", `
-      <h2>${s.isBreak ? "Moladasınız" : "Oturumunuz açık"}</h2>
+      <h2>${title}</h2>
       <dl>
         <dt>Masa</dt><dd>${esc(s.deskName)}</dd>
-        ${s.isBreak && s.breakEndsAt ? `<dt>Mola bitişi</dt><dd>${clock(s.breakEndsAt)}</dd>` : ""}
+        ${s.isBreak && s.breakEndsAt ? `<dt>Mola bitişi</dt><dd class="late">${clock(s.breakEndsAt)}</dd>` : ""}
         ${!s.isBreak && s.breakTotalMinutes ? `<dt>Kalan mola</dt><dd>${Math.floor(s.breakLeftMinutes)} / ${Math.floor(s.breakTotalMinutes)} dk</dd>` : ""}
         ${s.reservationEnd ? `<dt>Bitiş</dt><dd>${clock(s.reservationEnd)}</dd>` : ""}
         ${s.wifiSsid ? `<dt>Wi-Fi</dt><dd>${esc(s.wifiSsid)}</dd>
         <dt>Şifre</dt><dd>${esc(s.wifiPassword)}</dd>` : ""}
       </dl>
       ${info}
-      <button class="wide" onclick="toggleBreak(${!s.isBreak})" ${pending || (!s.isBreak && (s.awaitingReturn || noBreakLeft)) ? "disabled" : ""}>${pending ? "Masaya iletiliyor…" : s.isBreak ? "Molayı bitir" : startLabel}</button>`);
+      ${s.isBreak && s.breakEndsAt && !s.breakRequested ? `<p class="info">Mola bitişine kadar kartınızı takmazsanız masa boşaltılır.</p>` : ""}
+      <div class="actions">
+        ${breakButton}
+        <button class="wide end" onclick="endSession()">Oturumu bitir</button>
+      </div>`);
   }
 
   const open = me.reservations.filter(r => r.status === "PENDING" || r.status === "ACTIVE").reverse();
@@ -222,6 +268,12 @@ async function loadMe() {
 async function toggleBreak(lock) {
   try { await api("/break", { lock }); } catch (err) { setMsg(err.message); }
   loadMe();
+}
+async function endSession() {
+  if (!confirm("Oturum bitirilsin mi? Masa boşalır, cep açılır. Kartınızı almayı unutmayın.")) return;
+  try { await api("/end-session", {}); setMsg("Oturum bitti. Kartınızı masadan almayı unutmayın.", true); }
+  catch (err) { setMsg(err.message); }
+  refresh();
 }
 async function cancelReservation(id) {
   if (!confirm("Randevu iptal edilsin mi?")) return;
@@ -289,7 +341,7 @@ $("duration").addEventListener("change", () => {
 });
 
 function showGuest() {
-  token = null; myOpen = [];
+  token = null; myOpen = []; myDesk = null;
   sessionStorage.removeItem("studentToken");
   $("guest").classList.remove("hidden");
   $("member").classList.add("hidden");

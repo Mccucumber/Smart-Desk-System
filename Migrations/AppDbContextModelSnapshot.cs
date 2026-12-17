@@ -37,7 +37,16 @@ namespace AKÇALMASİS.Migrations
                     b.Property<DateTime?>("BreakQuotaSince")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("BreakRequested")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int?>("BreakReservationId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("BreakReturnOpenedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("BreakReturning")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("BreakStartedAt")
@@ -60,6 +69,9 @@ namespace AKÇALMASİS.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("IsBreak")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsClosed")
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("IsOccupied")
@@ -86,6 +98,9 @@ namespace AKÇALMASİS.Migrations
                     b.Property<string>("ReservedBy")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SessionCardUid")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -109,10 +124,13 @@ namespace AKÇALMASİS.Migrations
                             DeskId = "MASA-01",
                             AccessGranted = false,
                             AwaitingReturn = false,
+                            BreakRequested = false,
+                            BreakReturning = false,
                             BreakUsedMinutes = 0.0,
                             DeskName = "Çalışma Masası 1",
                             DistanceCm = 0,
                             IsBreak = false,
+                            IsClosed = false,
                             IsOccupied = false,
                             LastSeen = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
                             Motion = false,
@@ -124,10 +142,13 @@ namespace AKÇALMASİS.Migrations
                             DeskId = "MASA-02",
                             AccessGranted = false,
                             AwaitingReturn = false,
+                            BreakRequested = false,
+                            BreakReturning = false,
                             BreakUsedMinutes = 0.0,
                             DeskName = "Çalışma Masası 2",
                             DistanceCm = 0,
                             IsBreak = false,
+                            IsClosed = false,
                             IsOccupied = false,
                             LastSeen = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
                             Motion = false,
