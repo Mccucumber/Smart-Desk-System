@@ -239,7 +239,8 @@ void processTelemetryAndSync() {
   float temperature = readTemperatureC();
 
   bool legDetected = (distanceCm < LEG_DISTANCE_CM);
-  bool isOccupied  = (currentCardUid != "") || (legDetected && motion);
+  // Yalnızca sunucunun onayladığı kart masayı dolu yapar; başkasının kartı (reddedilen) dolu sayılmaz
+  bool isOccupied  = (currentCardUid != "" && accessGranted) || (legDetected && motion);
 
   updateDeskLamp(isOccupied, isBreakLocked);
 
@@ -293,12 +294,9 @@ void processTelemetryAndSync() {
 
         if (!resDoc["lockCommand"].isNull()) {
           bool cmdLock = resDoc["lockCommand"];
-          if (cmdLock && !(accessGranted && currentCardUid != "")) {
-            setServoLock(false);
-          } else {
-            setServoLock(cmdLock);
-            updateDeskLamp(isOccupied, isBreakLocked);
-          }
+          // Molada kart öğrencinin yanındadır: cep yalnızca boşken kilitlenir, içinde kart varken asla
+          setServoLock(cmdLock && currentCardUid == "");
+          updateDeskLamp(isOccupied, isBreakLocked);
         }
 
         if (resDoc.containsKey("wifiConfig")) {
@@ -403,10 +401,10 @@ void loop() {
       processTelemetryAndSync();
       lastTelemetryTime = now;
     } else if (cmd == 'b' || cmd == 'B') {
-      if (currentCardUid != "" && accessGranted) {
-        setServoLock(!isBreakLocked);
+      if (currentCardUid == "") {
+        setServoLock(!isBreakLocked); // Sunucu bir sonraki telemetride doğru duruma getirir
       } else {
-        Serial.println("[TEST] Mola kilidi icin once gecerli bir kart takin.");
+        Serial.println("[TEST] Cep icinde kart varken kilitlenmez.");
       }
     } else if (cmd == 's' || cmd == 'S') {
       processTelemetryAndSync();

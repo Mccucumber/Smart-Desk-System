@@ -1,4 +1,4 @@
-﻿using AKÇALMASİS.Data;
+using AKÇALMASİS.Data;
 using Microsoft.EntityFrameworkCore;
 
 namespace AKÇALMASİS.Services;
@@ -22,8 +22,11 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory, ILogger<De
 
                 foreach (var res in expiredPending)
                 {
-                    res.Status = "CANCELLED";
                     var desk = await db.Desks.FindAsync([res.DeskId], stoppingToken);
+                    // Cepte başkasının kartı varsa öğrenci kartını takamaz; kart çıkana kadar randevu düşmez
+                    if (desk is not null && desk.Status == "WRONG_CARD") continue;
+
+                    res.Status = "CANCELLED";
                     if (desk is not null && desk.Status == "RESERVED" && !desk.IsOccupied)
                     {
                         desk.Status = "AVAILABLE";
@@ -34,6 +37,7 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory, ILogger<De
 
                 // 2. Süresi dolan aktif randevuları tamamla ve Wi-Fi yayınını kapat
                 var expiredActive = await db.Reservations
+                    .Include(r => r.User)
                     .Where(r => r.Status == "ACTIVE" && r.EndTime <= now)
                     .ToListAsync(stoppingToken);
 
@@ -49,16 +53,18 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory, ILogger<De
                                     && r.StartTime <= now.AddMinutes(15) && r.EndTime > now)
                         .OrderBy(r => r.StartTime)
                         .FirstOrDefaultAsync(stoppingToken);
-                    if (desk is not null && desk.AccessGranted && desk.LastSeen > now.AddSeconds(-30) && next is not null)
+                    if (desk is not null && desk.SessionCardUid is not null && desk.SessionCardUid == res.User?.CardUid.ToUpperInvariant()
+                        && desk.LastSeen > now.AddSeconds(-30) && next is not null)
                     {
                         next.Status = "ACTIVE";
                         desk.ReservationEnd = next.EndTime;
                     }
                     else if (desk is not null)
                     {
+                        // Oturum (ve varsa mola) biter; cep kilidi sonraki telemetride açılır
                         desk.AccessGranted = false;
-                        desk.IsBreak = false;
-                        desk.PendingLockCommand = false;
+                        desk.SessionCardUid = null;
+                        desk.ClearSessionTimers();
                         desk.ReservedBy = null;
                         desk.ReservationEnd = null;
                         desk.WifiSsid = null;
@@ -77,7 +83,7 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory, ILogger<De
                 foreach (var res in activeOrUpcoming)
                 {
                     var desk = await db.Desks.FindAsync([res.DeskId], stoppingToken);
-                    if (desk is not null && res.Status == "PENDING" && !desk.IsOccupied && !desk.IsBreak)
+                    if (desk is not null && !desk.IsClosed && res.Status == "PENDING" && !desk.IsOccupied && !desk.IsBreak)
                     {
                         desk.Status = "RESERVED";
                         desk.ReservedBy = res.User?.FullName;

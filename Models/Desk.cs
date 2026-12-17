@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace AKÇALMASİS.Models;
 
@@ -9,7 +9,10 @@ public class Desk
 
     public string DeskName { get; set; } = string.Empty;
 
-    public string Status { get; set; } = "AVAILABLE"; // AVAILABLE | RESERVED | OCCUPIED | BREAK | WRONG_CARD
+    public string Status { get; set; } = "AVAILABLE"; // AVAILABLE | RESERVED | OCCUPIED | BREAK | WRONG_CARD | CLOSED
+
+    // Görevli masayı bakım/arıza için kapattı: randevu alınamaz, kart oturum açmaz, boş cep kilitli kalır
+    public bool IsClosed { get; set; }
 
     public bool IsOccupied { get; set; }
 
@@ -19,7 +22,20 @@ public class Desk
 
     public bool? PendingLockCommand { get; set; }
 
+    // Cepteki kart (molada boştur)
     public string? CardUid { get; set; }
+
+    // Oturumun sahibi olan kart; molada kart öğrencinin yanındayken de oturum ona aittir
+    public string? SessionCardUid { get; set; }
+
+    // Öğrenci molaya çıkmak istedi; kart cepten alınınca mola başlar
+    public bool BreakRequested { get; set; }
+
+    // Öğrenci moladan dönüyor: cep kartı takması için açıldı
+    public bool BreakReturning { get; set; }
+
+    // Cebin dönüş için açıldığı an; kart kısa sürede takılmazsa cep yeniden kilitlenir
+    public DateTime? BreakReturnOpenedAt { get; set; }
 
     public string? ReservedBy { get; set; }
 
@@ -67,6 +83,9 @@ public class Desk
     {
         AbsentSince = null;
         AwaitingReturn = false;
+        BreakRequested = false;
+        BreakReturning = false;
+        BreakReturnOpenedAt = null;
         BreakStartedAt = null;
         BreakEndsAt = null;
         BreakReservationId = null;
@@ -79,8 +98,7 @@ public class Desk
     public void EndSession()
     {
         AccessGranted = false;
-        IsBreak = false;
-        CardUid = null;
+        SessionCardUid = null;
         ReservedBy = null;
         ReservationEnd = null;
         WifiSsid = null;

@@ -86,17 +86,21 @@ public static class StudentEndpoints
                 user.FullName,
                 user.StudentNumber,
                 ForgottenCardDesk = forgottenAt?.DeskName,
+                // Kart takılmadan önce de mola hakkı gösterilebilsin
+                rules.BreakMinutesPerHour,
+                SingleBreakMinutes = rules.BreakLimit?.TotalMinutes,
                 Session = desk is null ? null : new
                 {
                     desk.DeskId,
                     desk.DeskName,
-                    desk.IsBreak,
-                    desk.PendingLockCommand,
+                    IsBreak = desk.BreakStartedAt != null,
+                    desk.BreakRequested,
+                    desk.BreakReturning,
+                    ReturnOpenUntil = desk.BreakReturnOpenedAt is { } opened ? Utc(opened + rules.ReturnWindow) : (DateTime?)null,
                     BreakLimitMinutes = rules.NextBreak(desk.BreakLeftMinutes)?.TotalMinutes,
                     desk.BreakTotalMinutes,
                     desk.BreakLeftMinutes,
                     BreakEndsAt = desk.BreakEndsAt.HasValue ? Utc(desk.BreakEndsAt.Value) : (DateTime?)null,
-                    desk.AwaitingReturn,
                     AbsentCloseAt = absentCloseAt,
                     desk.WifiSsid,
                     desk.WifiPassword,
@@ -123,8 +127,11 @@ public static class StudentEndpoints
             // Başlangıcı 15 dk'dan eski randevu arka plan servisi tarafından hemen iptal edilirdi
             if (startUtc.AddMinutes(15) <= DateTime.UtcNow)
                 return Results.BadRequest(new { message = "Geçmiş bir saate randevu alınamaz." });
-            if (!await db.Desks.AnyAsync(d => d.DeskId == req.DeskId))
+            var targetDesk = await db.Desks.FindAsync(req.DeskId);
+            if (targetDesk is null)
                 return Results.NotFound(new { message = "Masa bulunamadı." });
+            if (targetDesk.IsClosed)
+                return Results.Conflict(new { message = "Bu masa şu an kapalı." });
 
             var user = await db.Users.FindAsync(CurrentUserId(http));
             if (user is null) return Results.Json(new { message = "Kullanıcı bulunamadı." }, statusCode: 401);
@@ -201,29 +208,84 @@ public static class StudentEndpoints
             return Results.Ok(new { ok = true });
         });
 
-        // Mola: öğrenci yalnızca kendi kartının takılı olduğu masayı kilitleyebilir
-        student.MapPost("/break", async (StudentLockDto req, HttpContext http, AppDbContext db) =>
+        // Mola "Molaya çık" ile başlar; öğrenci kartını yanına alınca boş cep kilitlenir.
+        // Dönüşte "Molayı bitir" cebi açar; kart geri takılınca mola biter.
+        student.MapPost("/break", async (StudentLockDto req, HttpContext http, AppDbContext db, IConfiguration config) =>
         {
             var user = await db.Users.FindAsync(CurrentUserId(http));
             var desk = user is null ? null : await FindMyDesk(user, db);
             if (desk is null)
                 return Results.BadRequest(new { message = "Mola için önce kartınızı masaya yerleştirin." });
 
-            if (req.Lock && desk.AwaitingReturn)
-                return Results.BadRequest(new { message = "Yeni mola için önce masanıza dönmelisiniz." });
-            if (req.Lock && desk.BreakLeftMinutes < 1)
-                return Results.BadRequest(new { message = "Mola hakkınız bitti." });
+            if (req.Lock)
+            {
+                if (desk.BreakStartedAt is not null)
+                    return Results.BadRequest(new { message = "Zaten moladasınız." });
+                if (desk.BreakLeftMinutes < 1)
+                    return Results.BadRequest(new { message = "Mola hakkınız bitti." });
+                var now = DateTime.UtcNow;
+                desk.BreakRequested = true; // Kart henüz cepte
+                desk.BreakStartedAt = now;
+                // Görevli hakkı bitmiş birini molaya alsa bile masa hemen boşalmasın diye en az 1 dk
+                desk.BreakEndsAt = now + DeskRules.From(config).NextBreak(desk.BreakLeftMinutes is { } left ? Math.Max(1, left) : null);
+            }
+            else if (desk.BreakStartedAt is not null && desk.BreakRequested)
+            {
+                // Kart cepten alınmadan mola bitti: geçen süre mola hakkından düşer
+                var now = DateTime.UtcNow;
+                var countedFrom = desk.BreakStartedAt > desk.BreakQuotaSince ? desk.BreakStartedAt : desk.BreakQuotaSince;
+                desk.BreakUsedMinutes += (now - (countedFrom ?? now)).TotalMinutes;
+                desk.BreakRequested = false;
+                desk.BreakStartedAt = null;
+                desk.BreakEndsAt = null;
+            }
+            else if (desk.BreakStartedAt is not null)
+            {
+                desk.BreakReturning = true; // Cep açılır, kart takılınca mola biter
+                desk.BreakReturnOpenedAt = DateTime.UtcNow;
+            }
 
-            desk.PendingLockCommand = req.Lock;
             await db.SaveChangesAsync();
             return Results.Ok(new { ok = true });
         });
+
+        student.MapPost("/end-session", EndSession);
+    }
+
+    // Öğrenci oturumu web'den bitirir: randevu tamamlanır, masa hemen boşalır. Kart cepte kaldıysa
+    // çıkarılıp yeniden takılana kadar yetki almaz; moladaysa cep kilidi açılır.
+    private static async Task<IResult> EndSession(HttpContext http, AppDbContext db)
+    {
+        var user = await db.Users.FindAsync(CurrentUserId(http));
+        var desk = user is null ? null : await FindMyDesk(user, db);
+        if (desk is null)
+            return Results.BadRequest(new { message = "Açık oturumunuz yok." });
+
+        var active = await db.Reservations
+            .Where(r => r.UserId == user!.Id && r.DeskId == desk.DeskId && r.Status == "ACTIVE")
+            .ToListAsync();
+        foreach (var r in active) r.Status = "COMPLETED";
+
+        desk.ReleasedCardUid = desk.CardUid == desk.SessionCardUid ? desk.CardUid : null;
+        desk.SessionCardUid = null;
+        desk.PendingLockCommand = desk.IsBreak ? false : null; // Moladaysa cep hemen açılır
+        desk.AccessGranted = false;
+        desk.ReservedBy = null;
+        desk.ReservationEnd = null;
+        desk.WifiSsid = null;
+        desk.WifiPassword = null;
+        desk.ClearSessionTimers();
+        desk.IsOccupied = false;
+        desk.OccupiedSince = null;
+        desk.Status = "AVAILABLE"; // Sıradaki randevu varsa sonraki telemetride RESERVED olur
+        await db.SaveChangesAsync();
+        return Results.Ok(new { ok = true });
     }
 
     private static async Task<Desk?> FindMyDesk(User user, AppDbContext db)
     {
         var uid = user.CardUid.ToUpperInvariant();
-        return await db.Desks.FirstOrDefaultAsync(d => d.AccessGranted && d.CardUid == uid);
+        return await db.Desks.FirstOrDefaultAsync(d => d.SessionCardUid == uid);
     }
 
     // ---------- Şifre ----------

@@ -25,12 +25,16 @@ using (var scope = app.Services.CreateScope())
 static DateTime Utc(DateTime d) => DateTime.SpecifyKind(d, DateTimeKind.Utc);
 
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// Sayfa güncellenince tarayıcı eski sürümü önbellekten göstermesin
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache"
+});
 
 app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext db, IConfiguration config) =>
 {
     var now = DateTime.UtcNow;
-    var normalizedUid = string.IsNullOrWhiteSpace(req.CardUid) ? null : req.CardUid.Trim().ToUpperInvariant();
+    var uid = string.IsNullOrWhiteSpace(req.CardUid) ? null : req.CardUid.Trim().ToUpperInvariant();
 
     var desk = await db.Desks.FindAsync(req.DeskId);
     if (desk is null)
@@ -47,31 +51,20 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
     var legNear = req.DistanceCm > 0 && req.DistanceCm < rules.PresenceDistanceCm;
     var present = req.Motion || legNear; // Kart cepte kalsa bile masada gerçekten biri var mı
     var wasOffline = (now - desk.LastSeen).TotalSeconds > 30;
-    var alreadySeated = normalizedUid is not null && desk.AccessGranted && desk.CardUid == normalizedUid;
-
-    // Kart çıktıysa veya değiştiyse önceki oturumun sayaçları geçersizdir
-    if (desk.CardUid != normalizedUid)
-    {
-        desk.ClearSessionTimers();
-        desk.ReleasedCardUid = null;
-    }
-    var released = normalizedUid is not null && desk.ReleasedCardUid == normalizedUid;
-
-    // Kart çıkarıldıysa bekleyen komutu sıfırla; cihaz komutu uyguladıysa temizle
-    if (normalizedUid is null)
-        desk.PendingLockCommand = null;
-    else if (desk.PendingLockCommand.HasValue && desk.PendingLockCommand == req.IsBreak)
-        desk.PendingLockCommand = null;
 
     desk.DeskName = req.DeskName;
-    desk.IsBreak = req.IsBreak;
-    desk.CardUid = normalizedUid;
+    desk.IsBreak = req.IsBreak; // Cihazda cep kilidi kapalı mı
+    desk.CardUid = uid;
     desk.Temperature = req.Temperature;
     desk.DistanceCm = req.DistanceCm;
     desk.Motion = req.Motion;
     desk.LastSeen = now;
 
-    // Aktif/mevcut randevu kontrolü
+    // Oturumu kapatılan kart çıkarılınca normal karta döner
+    if (desk.ReleasedCardUid is not null && desk.ReleasedCardUid != uid)
+        desk.ReleasedCardUid = null;
+    var released = uid is not null && desk.ReleasedCardUid == uid;
+
     var reservation = await db.Reservations
         .Include(r => r.User)
         .Where(r => r.DeskId == req.DeskId
@@ -81,143 +74,162 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
         .OrderBy(r => r.StartTime)
         .FirstOrDefaultAsync();
 
-    var matchedUser = normalizedUid is not null
-        ? await db.Users.FirstOrDefaultAsync(u => u.CardUid.ToUpper() == normalizedUid)
+    bool OwnedBy(Reservation? r, string? card) =>
+        r?.User is not null && card is not null && string.Equals(r.User.CardUid, card, StringComparison.OrdinalIgnoreCase);
+
+    // Oturumu kapatır; sahibinin aktif randevusu tamamlanır. Cep kilidi en sondaki kuralla açılır.
+    void EndSessionHere()
+    {
+        if (reservation is not null && reservation.Status == "ACTIVE" && OwnedBy(reservation, desk.SessionCardUid))
+            reservation.Status = "COMPLETED";
+        desk.SessionCardUid = null;
+        desk.ClearSessionTimers();
+    }
+
+    // ---- 1. Açık oturumun kart hareketleri ----
+    // Molada kart öğrencinin yanındadır (kütüphane turnikesi için); boş cep kilitlenir, masa ona ayrılı kalır.
+    if (desk.SessionCardUid is { } owner)
+    {
+        // Eski sürümden kalan bekleyen istek: mola şimdi başlar
+        if (desk.BreakRequested && desk.BreakStartedAt is null)
+        {
+            desk.BreakStartedAt = now;
+            desk.BreakEndsAt = now + rules.NextBreak(desk.BreakLeftMinutes is { } left ? Math.Max(1, left) : null);
+        }
+
+        if (desk.BreakStartedAt is not null)
+        {
+            // Mola "Molaya çık" ile başlar; kart cepten alınınca boş cep kilitlenir
+            if (uid is null && desk.BreakRequested)
+                desk.BreakRequested = false;
+            else if (uid == owner && !desk.BreakRequested)
+            {
+                // Kart geri takıldı: mola biter. Mola sırasında yeni randevu başladıysa önceki kısım onun hakkından düşmez.
+                var countedFrom = desk.BreakStartedAt > desk.BreakQuotaSince ? desk.BreakStartedAt : desk.BreakQuotaSince;
+                desk.BreakUsedMinutes += (now - countedFrom!.Value).TotalMinutes;
+                desk.BreakStartedAt = null;
+                desk.BreakEndsAt = null;
+                desk.BreakReturning = false;
+                desk.AbsentSince = null;
+            }
+        }
+        else if (uid != owner)
+        {
+            EndSessionHere(); // Kart molaya çıkılmadan çıkarıldı (veya değişti): oturum biter
+        }
+    }
+
+    // Kapalı masada oturum sürmez (görevli kapattığında açık kalmışsa burada kapanır)
+    if (desk.IsClosed && desk.SessionCardUid is not null)
+        EndSessionHere();
+
+    var onBreak = desk.SessionCardUid is not null && desk.BreakStartedAt is not null;
+
+    // ---- 2. Cepteki kartın yetkisi ----
+    var matchedUser = uid is not null
+        ? await db.Users.FirstOrDefaultAsync(u => u.CardUid.ToUpper() == uid)
         : null;
+    var alreadySeated = uid is not null && desk.SessionCardUid == uid;
 
     bool accessGranted = false;
-    string? reservedBy = reservation?.User?.FullName;
-    DateTime? reservationEnd = reservation?.EndTime;
-    var wifiConfig = new WifiConfigDto(false, "", "");
-
-    // Ağ adı herkese görünür, bu yüzden öğrenci adı içermez. eduroam olan kurumlarda ayarla kapatılır.
-    WifiConfigDto PersonalWifi(User user) => config.GetValue("PersonalWifi:Enabled", true)
-        ? new WifiConfigDto(true, req.DeskId, user.PersonalWifiPassword)
-        : new WifiConfigDto(false, "", "");
-
-    if (released)
-    {
-        // Unutulan kart: yetki yok, cep kilitliyse açılır
-        desk.PendingLockCommand = req.IsBreak ? false : null;
-    }
-    else if (normalizedUid is not null)
+    if (uid is not null && !released && !onBreak && !desk.IsClosed) // Molada cebe takılan başka kart masayı alamaz
     {
         if (reservation is not null)
-        {
-            if (reservation.User is not null &&
-                string.Equals(reservation.User.CardUid, normalizedUid, StringComparison.OrdinalIgnoreCase))
-            {
-                reservation.Status = "ACTIVE";
-                accessGranted = true;
-                reservedBy = reservation.User.FullName;
-                reservationEnd = reservation.EndTime;
-
-                wifiConfig = PersonalWifi(reservation.User);
-            }
-            else
-            {
-                accessGranted = false;
-                desk.PendingLockCommand = false;
-            }
-        }
+            accessGranted = OwnedBy(reservation, uid);
         // Bir öğrenci aynı anda tek masada oturabilir: randevusu başka masadaysa burada oturum açılmaz
-        else if (matchedUser is not null && !alreadySeated && await db.Reservations.AnyAsync(r =>
-                     r.UserId == matchedUser.Id && r.DeskId != req.DeskId && r.Status == "PENDING"
-                     && r.StartTime <= now.AddMinutes(15) && r.EndTime > now))
-        {
-            desk.PendingLockCommand = false;
-        }
         else if (matchedUser is not null)
-        {
-            accessGranted = true;
-            reservedBy = matchedUser.FullName;
-            wifiConfig = PersonalWifi(matchedUser);
-        }
-    }
-    else if (reservation is not null && reservation.Status == "ACTIVE")
-    {
-        reservation.Status = "COMPLETED";
+            accessGranted = alreadySeated || !await db.Reservations.AnyAsync(r =>
+                r.UserId == matchedUser.Id && r.DeskId != req.DeskId && r.Status == "PENDING"
+                && r.StartTime <= now.AddMinutes(15) && r.EndTime > now);
     }
 
-    // Kart buraya takıldıysa önceki masadan ayrılmıştır (o masa çevrimdışıyken çıkarılmış olabilir)
-    if (accessGranted && !alreadySeated && matchedUser is not null)
-    {
-        var oldReservations = await db.Reservations
-            .Where(r => r.UserId == matchedUser.Id && r.DeskId != req.DeskId && r.Status == "ACTIVE")
-            .ToListAsync();
-        foreach (var old in oldReservations) old.Status = "COMPLETED";
+    if (alreadySeated && !accessGranted && !onBreak)
+        EndSessionHere(); // Örn. randevusuz otururken masanın sıradaki randevusu yaklaştı
 
-        var oldDesks = await db.Desks
-            .Where(d => d.DeskId != req.DeskId && d.AccessGranted && d.CardUid == normalizedUid)
-            .ToListAsync();
-        foreach (var old in oldDesks) old.EndSession();
-    }
-
-    // Masada görünmeme ve mola süreleri
     if (accessGranted)
     {
-        if (desk.BreakQuotaSince is null || desk.BreakReservationId != reservation?.Id)
+        if (OwnedBy(reservation, uid)) reservation!.Status = "ACTIVE";
+        if (!alreadySeated)
         {
-            desk.BreakReservationId = reservation?.Id;
+            desk.SessionCardUid = uid;
+            desk.ClearSessionTimers();
+
+            // Kart buraya takıldıysa önceki masadan ayrılmıştır (o masa çevrimdışıyken çıkarılmış olabilir)
+            var oldReservations = await db.Reservations
+                .Where(r => r.UserId == matchedUser!.Id && r.DeskId != req.DeskId && r.Status == "ACTIVE")
+                .ToListAsync();
+            foreach (var old in oldReservations) old.Status = "COMPLETED";
+            var oldDesks = await db.Desks
+                .Where(d => d.DeskId != req.DeskId && d.SessionCardUid == uid)
+                .ToListAsync();
+            foreach (var old in oldDesks) old.EndSession();
+        }
+    }
+
+    // Molada masanın sıradaki randevusu başka birine aitse mola ve oturum biter
+    if (onBreak && reservation is not null && !OwnedBy(reservation, desk.SessionCardUid))
+        EndSessionHere();
+
+    onBreak = desk.SessionCardUid is not null && desk.BreakStartedAt is not null;
+    var sessionOpen = desk.SessionCardUid is not null;
+    var ownReservation = OwnedBy(reservation, desk.SessionCardUid) ? reservation : null;
+
+    // ---- 3. Mola hakkı, masada görünmeme ve süre sınırları ----
+    if (sessionOpen)
+    {
+        if (desk.BreakQuotaSince is null || desk.BreakReservationId != ownReservation?.Id)
+        {
+            desk.BreakReservationId = ownReservation?.Id;
             desk.BreakQuotaSince = now;
             desk.BreakUsedMinutes = 0;
         }
         // Randevulu: randevu süresine göre. Randevusuz: oturdukça her başlayan saat için.
-        desk.BreakTotalMinutes = rules.BreakQuota(reservation is not null
-            ? (reservation.EndTime - reservation.StartTime).TotalHours
+        desk.BreakTotalMinutes = rules.BreakQuota(ownReservation is not null
+            ? (ownReservation.EndTime - ownReservation.StartTime).TotalHours
             : Math.Floor((now - desk.BreakQuotaSince.Value).TotalHours) + 1);
-    }
 
-    if (!accessGranted)
-    {
-        desk.ClearSessionTimers();
-    }
-    else if (req.IsBreak)
-    {
-        if (desk.BreakStartedAt is null)
-        {
-            desk.BreakStartedAt = now;
-            // Görevli hakkı bitmiş öğrenciyi kilitlerse masa anında boşalmasın diye en az 1 dk
-            desk.BreakEndsAt = now + rules.NextBreak(desk.BreakLeftMinutes is { } left ? Math.Max(1, left) : null);
-        }
-        desk.AbsentSince = null;
-    }
-    else
-    {
-        if (desk.BreakStartedAt is not null)
-        {
-            // Mola sırasında yeni randevu başladıysa önceki kısım onun hakkından düşmez
-            var countedFrom = desk.BreakStartedAt > desk.BreakQuotaSince ? desk.BreakStartedAt : desk.BreakQuotaSince;
-            desk.BreakUsedMinutes += (now - countedFrom!.Value).TotalMinutes;
-            desk.BreakStartedAt = null;
-            desk.BreakEndsAt = null;
-            desk.AwaitingReturn = true;
-        }
-        if (present)
-        {
+        if (onBreak || present)
             desk.AbsentSince = null;
-            desk.AwaitingReturn = false;
-        }
         else if (desk.AbsentSince is null || wasOffline) // Bağlantı yokken geçen süre sayılmaz
             desk.AbsentSince = now;
+
+        if (now >= desk.BreakEndsAt || now - desk.AbsentSince >= rules.AbsentLimit)
+        {
+            if (uid == desk.SessionCardUid) desk.ReleasedCardUid = uid; // Kart cepte unutuldu
+            EndSessionHere();
+            accessGranted = false;
+            released = uid is not null && desk.ReleasedCardUid == uid;
+        }
     }
 
-    if (now >= desk.BreakEndsAt || now - desk.AbsentSince >= rules.AbsentLimit)
+    onBreak = desk.SessionCardUid is not null && desk.BreakStartedAt is not null;
+    sessionOpen = desk.SessionCardUid is not null;
+    ownReservation = OwnedBy(reservation, desk.SessionCardUid) ? reservation : null;
+    var sessionUser = sessionOpen
+        ? ownReservation?.User ?? await db.Users.FirstOrDefaultAsync(u => u.CardUid.ToUpper() == desk.SessionCardUid)
+        : null;
+
+    // Dönüş için açılan cebe kısa sürede kart takılmazsa cep yeniden kilitlenir, mola sürer.
+    // Böylece uzaktan "Molayı bitir"e basılıp açık kalan cebe başkası kart takamaz.
+    if (onBreak && desk.BreakReturning && uid is null && now - desk.BreakReturnOpenedAt >= rules.ReturnWindow)
     {
-        if (reservation is not null) reservation.Status = "COMPLETED";
-        reservation = null;
-        accessGranted = false;
-        released = true;
-        reservedBy = null;
-        reservationEnd = null;
-        wifiConfig = new WifiConfigDto(false, "", "");
-        desk.ReleasedCardUid = normalizedUid;
-        desk.ClearSessionTimers();
-        desk.PendingLockCommand = req.IsBreak ? false : null;
+        desk.BreakReturning = false;
+        desk.BreakReturnOpenedAt = null;
     }
 
-    // Cihaz takılı her kartı dolu sayar; unutulmuş kartta yalnızca sensörlere bakılır
-    var occupied = released ? legNear && req.Motion : req.IsOccupied;
+    // ---- 4. Cep kilidi: yalnızca molada ve öğrenci dönüşte açmadıysa kilitli ----
+    // Kapalı masada boş cep kilitli durur; ESP kart takılıyken zaten kilitlemez
+    var wantLocked = (onBreak && !desk.BreakReturning) || (desk.IsClosed && uid is null);
+    desk.PendingLockCommand = req.IsBreak == wantLocked ? null : wantLocked;
+
+    // Ağ adı herkese görünür, bu yüzden öğrenci adı içermez. eduroam olan kurumlarda ayarla kapatılır.
+    var wifiConfig = accessGranted && sessionUser is not null && config.GetValue("PersonalWifi:Enabled", true)
+        ? new WifiConfigDto(true, req.DeskId, sessionUser.PersonalWifiPassword)
+        : new WifiConfigDto(false, "", "");
+
+    // Masa yalnızca onaylı oturumda, molada (ayrılı) ya da sensörler birini görürse dolu sayılır.
+    // Reddedilen veya unutulan kart masayı dolu yapmaz.
+    var occupied = onBreak || accessGranted || (legNear && req.Motion);
     if (!occupied)
         desk.OccupiedSince = null;
     else if (!desk.IsOccupied)
@@ -225,15 +237,17 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
     desk.IsOccupied = occupied;
 
     desk.AccessGranted = accessGranted;
-    desk.ReservedBy = accessGranted ? reservedBy : reservation?.User?.FullName;
-    desk.ReservationEnd = reservationEnd;
+    desk.ReservedBy = sessionUser?.FullName ?? reservation?.User?.FullName;
+    desk.ReservationEnd = sessionOpen ? ownReservation?.EndTime : reservation?.EndTime;
     desk.WifiSsid = wifiConfig.Enabled ? wifiConfig.Ssid : null;
     desk.WifiPassword = wifiConfig.Enabled ? wifiConfig.Password : null;
 
-    if (req.IsBreak && accessGranted)
+    if (desk.IsClosed)
+        desk.Status = "CLOSED";
+    else if (uid is not null && !accessGranted && !released && !(onBreak && uid == desk.SessionCardUid))
+        desk.Status = "WRONG_CARD"; // Kart takılı ama yetkisiz: ekranda hata gösterilir
+    else if (onBreak)
         desk.Status = "BREAK";
-    else if (normalizedUid is not null && !accessGranted && !released)
-        desk.Status = "WRONG_CARD"; // Kart takılı ama yetkisiz: masa dolu sayılmaz, ekranda hata gösterilir
     else if (occupied)
         desk.Status = "OCCUPIED";
     else if (reservation is not null && reservation.Status == "PENDING")
@@ -259,15 +273,11 @@ app.MapPost("/api/desks/telemetry", async (TelemetryRequestDto req, AppDbContext
 
     await db.SaveChangesAsync();
 
-    bool? responseLockCommand = desk.PendingLockCommand;
-    if (responseLockCommand == true && !accessGranted)
-        responseLockCommand = false;
-
     return Results.Ok(new TelemetryResponseDto(
         true,
         accessGranted,
-        responseLockCommand,
-        reservedBy,
+        desk.PendingLockCommand,
+        accessGranted ? sessionUser?.FullName : null,
         wifiConfig
     ));
 });
@@ -285,6 +295,8 @@ app.MapGet("/api/desks", async (AppDbContext db) =>
 
     string? CardError(Desk d)
     {
+        if (d.IsClosed)
+            return d.CardUid is not null ? "Masa kapalı. Lütfen kartınızı alın." : null;
         if (d.CardUid is not null && d.ReleasedCardUid == d.CardUid)
             return "Masada unutulmuş bir kart var. Lütfen görevliye teslim edin.";
         if (d.Status != "WRONG_CARD") return null;
