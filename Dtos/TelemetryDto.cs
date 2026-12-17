@@ -25,32 +25,20 @@ public record TelemetryResponseDto(
     WifiConfigDto WifiConfig
 );
 
-public record DeskResponseDto(
+public record BusySlotDto(
+    DateTime Start,
+    DateTime End
+);
+
+public record PublicDeskDto(
     string DeskId,
     string DeskName,
     string Status,
     bool IsOnline,
-    bool AccessGranted,
-    string? CardUid,
-    string? ReservedBy,
-    DateTime? ReservationEnd,
-    string? WifiSsid,
-    string? WifiPassword,
     double Temperature,
-    int DistanceCm,
-    bool Motion,
-    DateTime? OccupiedSince,
-    DateTime LastSeen
+    string? CardError,
+    IEnumerable<BusySlotDto> Busy
 );
-
-public record CreateReservationRequestDto(
-    string DeskId,
-    string StudentNumber,
-    DateTime StartTime,
-    DateTime EndTime
-);
-
-public record LockRequestDto(bool Lock);
 
 public record TelemetryLogDto(
     DateTime Timestamp,

@@ -22,8 +22,32 @@ namespace AKÇALMASİS.Migrations
                     b.Property<string>("DeskId")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("AbsentSince")
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("AccessGranted")
                         .HasColumnType("INTEGER");
+
+                    b.Property<bool>("AwaitingReturn")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("BreakEndsAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("BreakQuotaSince")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("BreakReservationId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("BreakStartedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("BreakTotalMinutes")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("BreakUsedMinutes")
+                        .HasColumnType("REAL");
 
                     b.Property<string>("CardUid")
                         .HasColumnType("TEXT");
@@ -53,6 +77,9 @@ namespace AKÇALMASİS.Migrations
                     b.Property<bool?>("PendingLockCommand")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("ReleasedCardUid")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("ReservationEnd")
                         .HasColumnType("TEXT");
 
@@ -81,6 +108,8 @@ namespace AKÇALMASİS.Migrations
                         {
                             DeskId = "MASA-01",
                             AccessGranted = false,
+                            AwaitingReturn = false,
+                            BreakUsedMinutes = 0.0,
                             DeskName = "Çalışma Masası 1",
                             DistanceCm = 0,
                             IsBreak = false,
@@ -94,6 +123,8 @@ namespace AKÇALMASİS.Migrations
                         {
                             DeskId = "MASA-02",
                             AccessGranted = false,
+                            AwaitingReturn = false,
+                            BreakUsedMinutes = 0.0,
                             DeskName = "Çalışma Masası 2",
                             DistanceCm = 0,
                             IsBreak = false,
@@ -171,6 +202,9 @@ namespace AKÇALMASİS.Migrations
 
                     b.Property<string>("FullName")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PasswordHash")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("PersonalWifiPassword")

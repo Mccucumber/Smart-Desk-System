@@ -41,7 +41,20 @@ public class DeskBackgroundService(IServiceScopeFactory scopeFactory, ILogger<De
                 {
                     res.Status = "COMPLETED";
                     var desk = await db.Desks.FindAsync([res.DeskId], stoppingToken);
-                    if (desk is not null)
+
+                    // Öğrencinin aynı masada sıradaki randevusu varsa oturum (ve varsa mola) kesilmeden sürer
+                    var next = await db.Reservations
+                        .Where(r => r.Id != res.Id && r.DeskId == res.DeskId && r.UserId == res.UserId
+                                    && (r.Status == "PENDING" || r.Status == "ACTIVE")
+                                    && r.StartTime <= now.AddMinutes(15) && r.EndTime > now)
+                        .OrderBy(r => r.StartTime)
+                        .FirstOrDefaultAsync(stoppingToken);
+                    if (desk is not null && desk.AccessGranted && desk.LastSeen > now.AddSeconds(-30) && next is not null)
+                    {
+                        next.Status = "ACTIVE";
+                        desk.ReservationEnd = next.EndTime;
+                    }
+                    else if (desk is not null)
                     {
                         desk.AccessGranted = false;
                         desk.IsBreak = false;

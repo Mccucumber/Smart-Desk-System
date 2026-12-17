@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Giriş Yap - AKÇALMASİS</title>
+<link rel="stylesheet" href="app.css" />
+<style>
+  body { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+  main { width: 100%; max-width: 400px; background: var(--surface); border-radius: 14px; padding: 30px; }
+  h1 { font-size: 25px; }
+  main > p { margin-bottom: 20px; }
+  #loginForm button { margin-top: 22px; }
+  .back { display: inline-block; margin-top: 20px; color: var(--text-2); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Giriş Yap</h1>
+  <p class="muted">AKÇALMASİS · Akıllı Çalışma Masası Sistemleri</p>
+  <div class="choices">
+    <button type="button" id="studentTab" aria-pressed="true">Öğrenci</button>
+    <button type="button" id="adminTab" aria-pressed="false">Yönetici</button>
+  </div>
+  <form id="loginForm">
+    <div class="field" id="numberRow"><label for="number">Öğrenci numarası</label><input id="number" autocomplete="username" autofocus required /></div>
+    <div class="field"><label for="password">Şifre</label><input id="password" type="password" autocomplete="current-password" required /></div>
+    <button type="submit" class="wide">Giriş Yap</button>
+  </form>
+  <div id="msg" class="msg" role="alert"></div>
+  <a class="back" href="/">Masalara dön</a>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let isAdmin = false;
+
+function selectRole(admin) {
+  isAdmin = admin;
+  $("studentTab").setAttribute("aria-pressed", !admin);
+  $("adminTab").setAttribute("aria-pressed", admin);
+  $("numberRow").classList.toggle("hidden", admin);
+  $("number").required = !admin;
+  $("password").value = "";
+  $("msg").textContent = "";
+  $(admin ? "password" : "number").focus();
+}
+$("studentTab").onclick = () => selectRole(false);
+$("adminTab").onclick = () => selectRole(true);
+
+if (location.hash === "#yonetici") {
+  if (sessionStorage.getItem("adminToken")) location.replace("/admin.html");
+  selectRole(true);
+} else if (sessionStorage.getItem("studentToken")) location.replace("/");
+
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("msg").textContent = "";
+  const admin = isAdmin, password = $("password").value;
+  try {
+    const res = await fetch(admin ? "/api/admin/login" : "/api/student/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(admin ? { password } : { studentNumber: $("number").value, password })
+    });
+    const data = await res.json();
+    if (!res.ok) { $("msg").textContent = data.message || "Giriş yapılamadı."; return; }
+    sessionStorage.setItem(admin ? "adminToken" : "studentToken", data.token);
+    location.replace(admin ? "/admin.html" : "/");
+  } catch { $("msg").textContent = "Sunucuya ulaşılamıyor."; }
+});
+</script>
+</body>
+</html>
